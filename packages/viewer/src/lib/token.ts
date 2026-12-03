@@ -1,7 +1,7 @@
-import add from 'date-fns/add';
-import differenceInMilliseconds from 'date-fns/differenceInMilliseconds';
-import isAfter from 'date-fns/isAfter';
-import sub from 'date-fns/sub';
+import { add } from 'date-fns/add';
+import { differenceInMilliseconds } from 'date-fns/differenceInMilliseconds';
+import { isAfter } from 'date-fns/isAfter';
+import { sub } from 'date-fns/sub';
 
 export class Token {
   public constructor(

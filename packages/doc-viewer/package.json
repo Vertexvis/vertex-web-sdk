@@ -82,17 +82,17 @@
     "release:stage": "yarn generate:docs"
   },
   "devDependencies": {
-    "@stencil/core": "^4.45.2",
-    "@stencil/react-output-target": "^1.6.5",
-    "@stencil/vitest": "1.16.1",
-    "@stencil/vue-output-target": "^0.14.6",
-    "@types/node": "^22.20.5",
+    "@stencil/core": "^4.45.6",
+    "@stencil/react-output-target": "^1.8.2",
+    "@stencil/vitest": "1.16.2",
+    "@stencil/vue-output-target": "^0.15.1",
+    "@types/node": "^22.20.7",
     "@vertexvis/eslint-config-vertexvis-typescript": "^0.6.2",
-    "eslint": "^10.13.0",
+    "eslint": "^10.16.0",
     "happy-dom": "21.0.4",
-    "tslib": "^2.8.1",
+    "tslib": "^2.9.1",
     "typescript": "^6.0.3",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@vertexvis/geometry": "1.1.3",
