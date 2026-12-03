@@ -1,7 +1,7 @@
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { FunctionalComponent, h } from '@stencil/core';
+import { kebabCase } from 'change-case';
 import classNames from 'classnames';
-import { paramCase } from 'param-case';
 
 interface MeasurementDetailsEntryProps {
   label: string;
@@ -15,7 +15,7 @@ export const MeasurementDetailsEntry: FunctionalComponent<
   return (
     <div {...props} class="measurement-details-entry">
       <div
-        class={classNames('measurement-details-entry-label', paramCase(label))}
+        class={classNames('measurement-details-entry-label', kebabCase(label))}
       >
         {label}:
       </div>

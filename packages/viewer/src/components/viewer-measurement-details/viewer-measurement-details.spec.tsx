@@ -41,7 +41,32 @@ describe('vertex-viewer-measurement-details', () => {
     ) as NodeListOf<HTMLDivElement>;
 
     expect(entries[0].innerText).toMatch('Parallel Dist:1.00 mm');
+    expect(
+      entries[0]
+        .querySelector('.measurement-details-entry-label')
+        ?.classList.contains('parallel-dist'),
+    ).toBe(true);
     expect(entries[1].innerText).toContain('Dist:2.00 mm');
+    expect(
+      entries[1]
+        .querySelector('.measurement-details-entry-label')
+        ?.classList.contains('dist'),
+    ).toBe(true);
+    expect(
+      entries[2]
+        .querySelector('.measurement-details-entry-label')
+        ?.classList.contains('x'),
+    ).toBe(true);
+    expect(
+      entries[3]
+        .querySelector('.measurement-details-entry-label')
+        ?.classList.contains('y'),
+    ).toBe(true);
+    expect(
+      entries[4]
+        .querySelector('.measurement-details-entry-label')
+        ?.classList.contains('z'),
+    ).toBe(true);
   });
 
   it('displays minimum distance', async () => {

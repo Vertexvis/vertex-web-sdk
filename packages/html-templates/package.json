@@ -46,7 +46,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@vertexvis/utils": "1.1.3"
+    "@vertexvis/utils": "1.1.3",
+    "change-case": "^5.4.4"
   },
   "devDependencies": {
     "@vertexvis/eslint-config-vertexvis-typescript": "^0.6.2",

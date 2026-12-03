@@ -1,5 +1,5 @@
 import { Disposable } from '@vertexvis/utils';
-import { camelCase } from 'camel-case';
+import { camelCase } from 'change-case';
 
 const bindingRegEx = /{{(.+)}}/;
 
