@@ -23,6 +23,25 @@ interface CameraSample {
   camera: LocalCamera;
 }
 
+/**
+ * How the camera moved between two moments, as the parts a drag is made of:
+ * a turn of the eye about the look-at point (a rotation vector), a shift of
+ * the look-at point (in eye distances) and a change of distance (as a log).
+ */
+interface Motion {
+  turn: Vec3;
+  shift: Vec3;
+  zoom: number;
+}
+
+/** A prediction waiting for the moment it was made for. */
+interface Forecast {
+  due: number;
+  from: LocalCamera;
+  recent: Motion;
+  earlier: Motion;
+}
+
 interface SentCamera {
   t: number;
   position: Vec3;
@@ -32,8 +51,15 @@ interface SentCamera {
 const WHEEL_IDLE_MS = 350;
 const HISTORY_MS = 6000;
 const VIEW_AGE_WINDOW_MS = 2000;
-/** How far back to look for the camera's current rate of movement. */
-const VELOCITY_WINDOW_MS = 120;
+/**
+ * The prediction is built from the camera's motion over the last stretch of
+ * this length and over the one before it.
+ */
+const STRETCH_MS = 60;
+/** How long the outcome of a prediction counts towards the weights. */
+const LEARNING_MS = 3000;
+/** Pull of the weights towards plain extrapolation, as a share of the evidence. */
+const PRIOR = 0.05;
 const MAX_LEAD_MS = 500;
 /** Round trips the typical one is the median of. */
 const ROUND_TRIP_SAMPLES = 9;
@@ -62,6 +88,15 @@ export class CameraController {
    */
   public predict = false;
   /**
+   * How much of the last stretch of motion, and of the one before it, the
+   * prediction carries on. Equal halves is plain extrapolation, which is right
+   * for a steady orbit and overshoots a drag that keeps changing. The weights
+   * are the ones that would have best predicted the last few seconds.
+   */
+  public weights: [number, number] = [0.5, 0.5];
+  /** Learn `weights` from how earlier predictions turned out. */
+  public adaptive = true;
+  /**
    * Typical time from sending a camera to having its keyframe ready, while
    * the camera moves.
    */
@@ -86,6 +121,9 @@ export class CameraController {
   private readonly history: CameraSample[] = [];
   private readonly sent: SentCamera[] = [];
   private readonly roundTrips: number[] = [];
+  private readonly forecasts: Forecast[] = [];
+  /** Sums of the least-squares fit of `weights`, fading with time. */
+  private readonly evidence = { rr: 0, re: 0, ee: 0, ry: 0, ey: 0, t: 0 };
   /** The camera the server was last given. */
   private lastSent?: LocalCamera;
   private lastKeyframeAt = 0;
@@ -141,6 +179,7 @@ export class CameraController {
       while (this.history.length > 0 && now - this.history[0].t > HISTORY_MS) {
         this.history.shift();
       }
+      if (this.interacting && this.predict) this.learn(now);
     }
     this.flush(now);
   }
@@ -213,6 +252,7 @@ export class CameraController {
     this.interacting = true;
     this.startedFrom = this.camera;
     this.lastKeyframeAt = 0;
+    this.forecasts.length = 0;
     this.lastSent = this.camera;
     this.enqueue(async () => {
       await this.api?.beginInteraction();
@@ -261,48 +301,35 @@ export class CameraController {
     });
   }
 
-  /** Where the camera will be `leadMs` from now if it keeps moving as it is. */
+  /** Where the camera is expected to be `leadMs` from now. */
   private predicted(now: number): LocalCamera {
     const camera = this.camera as LocalCamera;
     const lead = this.leadMs;
-    if (lead <= 0) return camera;
+    const stretches = lead > 0 ? this.stretches(now, lead) : undefined;
+    if (stretches == null) return camera;
 
-    let past: CameraSample | undefined;
-    for (let i = this.history.length - 1; i >= 0; i--) {
-      if (now - this.history[i].t > VELOCITY_WINDOW_MS) break;
-      past = this.history[i];
-    }
-    if (past == null || now - past.t < 30 || past.camera === camera) {
-      return camera;
-    }
+    const [recent, earlier] = this.adaptive ? this.weights : [0.5, 0.5];
+    let motion = combine(stretches.recent, recent, stretches.earlier, earlier);
+    // Never further than the faster of the two stretches carried on.
+    const limit = Math.max(size(stretches.recent), size(stretches.earlier));
+    const amount = size(motion);
+    if (amount < 1e-9) return camera;
+    if (amount > limit) motion = combine(motion, limit / amount, motion, 0);
 
-    // Orbit, pan and dolly are a turn of the eye about the look-at point, a
-    // shift of the look-at point, and a change of distance. Carry each on.
-    const ahead = lead / (now - past.t);
-    const before = v3.sub(past.camera.position, past.camera.lookAt);
     const offset = v3.sub(camera.position, camera.lookAt);
-    const lengthBefore = Math.hypot(before.x, before.y, before.z);
-    const length = Math.hypot(offset.x, offset.y, offset.z);
-    if (lengthBefore <= 0 || length <= 0) return camera;
-
-    const normal = v3.cross(before, offset);
-    const sine = Math.hypot(normal.x, normal.y, normal.z);
-    const angle = Math.atan2(sine, v3.dot(before, offset));
+    const angle = v3.len(motion.turn);
     let turned = offset;
     let up = camera.up;
     if (angle > 1e-7) {
-      const axis = v3.normalize(normal);
-      const turn = Math.min(angle * ahead, MAX_PREDICTED_TURN);
+      const axis = v3.scale(motion.turn, 1 / angle);
+      const turn = Math.min(angle, MAX_PREDICTED_TURN);
       turned = v3.rotate(offset, axis, turn);
       up = v3.rotate(up, axis, turn);
     }
-    const stretch = Math.min(
-      2,
-      Math.max(0.5, Math.pow(length / lengthBefore, ahead)),
-    );
+    const stretch = Math.min(2, Math.max(0.5, Math.exp(motion.zoom)));
     const lookAt = v3.add(
       camera.lookAt,
-      v3.scale(v3.sub(camera.lookAt, past.camera.lookAt), ahead),
+      v3.scale(motion.shift, v3.len(offset)),
     );
     return {
       ...camera,
@@ -310,6 +337,93 @@ export class CameraController {
       lookAt,
       up,
     };
+  }
+
+  /**
+   * The camera's motion over the last stretch and over the one before it,
+   * each scaled to what it would amount to over `lead`.
+   */
+  private stretches(
+    now: number,
+    lead: number,
+  ): { recent: Motion; earlier: Motion } | undefined {
+    const camera = this.camera as LocalCamera;
+    const middle = this.cameraAt(now - STRETCH_MS);
+    const start = this.cameraAt(now - 2 * STRETCH_MS);
+    if (middle == null || start == null) return undefined;
+    const ahead = lead / STRETCH_MS;
+    return {
+      recent: scaled(motionBetween(middle, camera), ahead),
+      earlier: scaled(motionBetween(start, middle), ahead),
+    };
+  }
+
+  /** The local camera at an earlier moment, between the recorded ones. */
+  private cameraAt(t: number): LocalCamera | undefined {
+    const history = this.history;
+    for (let i = history.length - 1; i > 0; i--) {
+      const before = history[i - 1];
+      if (before.t > t) continue;
+      const after = history[i];
+      const span = after.t - before.t;
+      const f = span > 0 ? Math.min(1, (t - before.t) / span) : 1;
+      const mix = (a: Vec3, b: Vec3): Vec3 =>
+        v3.add(a, v3.scale(v3.sub(b, a), f));
+      return {
+        ...after.camera,
+        position: mix(before.camera.position, after.camera.position),
+        lookAt: mix(before.camera.lookAt, after.camera.lookAt),
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * Notes what would be predicted now, and scores the predictions whose
+   * moment has come against what the camera actually did.
+   */
+  private learn(now: number): void {
+    const camera = this.camera as LocalCamera;
+    const lead = this.leadMs;
+    const stretches = lead > 0 ? this.stretches(now, lead) : undefined;
+    if (stretches != null) {
+      this.forecasts.push({ due: now + lead, from: camera, ...stretches });
+    }
+
+    const sums = this.evidence;
+    const fade = Math.exp(-(now - sums.t) / LEARNING_MS);
+    sums.t = now;
+    sums.rr *= fade;
+    sums.re *= fade;
+    sums.ee *= fade;
+    sums.ry *= fade;
+    sums.ey *= fade;
+    while (this.forecasts.length > 0 && this.forecasts[0].due <= now) {
+      const forecast = this.forecasts.shift() as Forecast;
+      const reached = this.cameraAt(forecast.due);
+      if (reached == null) continue;
+      const actual = motionBetween(forecast.from, reached);
+      sums.rr += dot(forecast.recent, forecast.recent);
+      sums.re += dot(forecast.recent, forecast.earlier);
+      sums.ee += dot(forecast.earlier, forecast.earlier);
+      sums.ry += dot(forecast.recent, actual);
+      sums.ey += dot(forecast.earlier, actual);
+    }
+
+    const prior = (PRIOR * (sums.rr + sums.ee)) / 2;
+    const a = sums.rr + prior;
+    const d = sums.ee + prior;
+    const determinant = a * d - sums.re * sums.re;
+    if (!(prior > 1e-12) || !(determinant > 0)) {
+      this.weights = [0.5, 0.5];
+      return;
+    }
+    const y1 = sums.ry + prior / 2;
+    const y2 = sums.ey + prior / 2;
+    this.weights = [
+      (d * y1 - sums.re * y2) / determinant,
+      (a * y2 - sums.re * y1) / determinant,
+    ];
   }
 
   private async send(camera: LocalCamera): Promise<void> {
@@ -472,6 +586,49 @@ export class CameraController {
       if (this.pointer == null && this.motion.kind === 'off') this.end();
     }, WHEEL_IDLE_MS);
   };
+}
+
+function motionBetween(a: LocalCamera, b: LocalCamera): Motion {
+  const before = v3.sub(a.position, a.lookAt);
+  const after = v3.sub(b.position, b.lookAt);
+  const lengthBefore = v3.len(before);
+  const length = v3.len(after);
+  if (lengthBefore <= 0 || length <= 0) return STILL;
+  const normal = v3.cross(before, after);
+  const sine = v3.len(normal);
+  const angle = Math.atan2(sine, v3.dot(before, after));
+  return {
+    turn:
+      sine > 0 && angle > 1e-9 ? v3.scale(normal, angle / sine) : STILL.turn,
+    shift: v3.scale(v3.sub(b.lookAt, a.lookAt), 1 / length),
+    zoom: Math.log(length / lengthBefore),
+  };
+}
+
+const STILL: Motion = {
+  turn: { x: 0, y: 0, z: 0 },
+  shift: { x: 0, y: 0, z: 0 },
+  zoom: 0,
+};
+
+function scaled(motion: Motion, by: number): Motion {
+  return combine(motion, by, motion, 0);
+}
+
+function combine(a: Motion, wa: number, b: Motion, wb: number): Motion {
+  return {
+    turn: v3.add(v3.scale(a.turn, wa), v3.scale(b.turn, wb)),
+    shift: v3.add(v3.scale(a.shift, wa), v3.scale(b.shift, wb)),
+    zoom: a.zoom * wa + b.zoom * wb,
+  };
+}
+
+function dot(a: Motion, b: Motion): number {
+  return v3.dot(a.turn, b.turn) + v3.dot(a.shift, b.shift) + a.zoom * b.zoom;
+}
+
+function size(motion: Motion): number {
+  return Math.sqrt(dot(motion, motion));
 }
 
 function sameCamera(a: LocalCamera, b: LocalCamera): boolean {

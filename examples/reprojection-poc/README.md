@@ -75,7 +75,7 @@ Drag to orbit, drag with Shift or the right button to pan, and use the wheel to 
 | **Keyframes**                          | Server frames received per second and how many of them were used.                                                                                                                                                                    |
 | **Keyframe age**                       | How far behind the local camera the displayed keyframe's view is, and how long ago that keyframe arrived.                                                                                                                            |
 | **Warp**                               | Angle between the keyframe's view and the current view, and the keyframe's sequence number. `none` means the server image is shown unwarped.                                                                                         |
-| **Prediction**                         | How far ahead of the camera the server is asked to draw, and the measured time from sending a camera to having its frame ready.                                                                                                      |
+| **Prediction**                         | How far ahead of the camera the server is asked to draw, how much of the current motion is carried on to get there, and the measured time from sending a camera to having its frame ready.                                           |
 | **Server frame**                       | Size the server rendered the frame at and its scale against the viewport.                                                                                                                                                            |
 | **Image**                              | Size of the cropped image that was sent, and the bytes of colour and of depth.                                                                                                                                                       |
 | **Holes**                              | Share of displayed pixels that the latest keyframe did not supply, split into the four rows below it.                                                                                                                                |
@@ -93,7 +93,9 @@ Drag to orbit, drag with Shift or the right button to pan, and use the wheel to 
 
 With the camera near the model, the same turn of the camera moves the eye much further against the nearest geometry than it does from a fitted view, so every weakness of the warp grows. Two groups of changes address that, each with a toggle so the effect can be seen.
 
-**Camera prediction.** The server is asked for the view the camera is heading for: the camera carried on at its current rate for one round trip plus half the time between keyframes. A keyframe then arrives showing roughly the view the camera has by then, instead of the view it had one round trip earlier. When the camera stops or the interaction ends, the camera itself is sent. Prediction does little for a drag that keeps changing direction.
+**Camera prediction.** The server is asked for the view the camera is heading for: the camera carried on for one round trip plus half the time between keyframes. A keyframe then arrives showing roughly the view the camera has by then, instead of the view it had one round trip earlier. When the camera stops or the interaction ends, the camera itself is sent.
+
+How much of the motion to carry on is learned while dragging. The prediction is a weighted sum of the camera's motion over the last 60 ms and over the 60 ms before that, and the weights are the ones that would have best predicted the last few seconds. A steady orbit ends up carried on in full. A drag that keeps changing speed and direction ends up carried on by about half, because the rest of it could not have been foreseen, and carrying it on in full overshoots.
 
 **Surface and fill fixes.**
 
@@ -109,7 +111,7 @@ With the camera near the model, the same turn of the camera moves the eye much f
 - **What no keyframe saw is guessed.** Gaps are filled from the far neighbour, from the frame's edge or with the background colour. Inside a model, or close enough that parts pass in front of each other quickly, the guess is often wrong.
 - **Shading does not follow the camera.** The server lights the model from the camera, so a warped or cached keyframe keeps the brightness of the view it was drawn for. Cached keyframes show as patches of a different brightness.
 - **Keyframes are low resolution while the camera moves.** The server sent them at 0.35 to 0.5 scale in the scenes tried, so silhouettes are stepped, surfaces seen at a shallow angle have few texels to stretch, and close to the model this is the largest remaining difference from the server's own frame.
-- **Prediction assumes steady motion.** It extrapolates the last 120 ms of camera movement. A drag that reverses or changes speed within a round trip gains little.
+- **Prediction cannot foresee a change of direction.** A drag that reverses or changes speed within a round trip is predicted cautiously and gains much less than a steady orbit.
 - **One depth per pixel.** Whatever lies behind a transparent part moves with the transparent part.
 - **Some frames sent after the camera stops carry no depth**, including the final one in every case observed. The next interaction starts warping from the last frame that did.
 - **Untested:** orthographic cameras, cross-sections, scene changes during an interaction, touch input, and browsers other than Chrome.

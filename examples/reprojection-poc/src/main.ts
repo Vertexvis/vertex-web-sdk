@@ -430,7 +430,7 @@ function updateHud(now: number): void {
       row(
         'Prediction',
         controller.predict
-          ? `asks for the view ${controller.leadMs.toFixed(0)} ms ahead; ${roundTrip}`
+          ? `asks for the view ${controller.leadMs.toFixed(0)} ms ahead, carrying on ${percent(controller.weights[0] + controller.weights[1])} of the current motion; ${roundTrip}`
           : `off; ${roundTrip}`,
       );
     }
