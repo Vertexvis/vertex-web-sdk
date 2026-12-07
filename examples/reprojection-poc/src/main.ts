@@ -48,6 +48,9 @@ interface Sample {
   viewAgeMs?: number;
   sinceArrivalMs: number;
   warpAngle: number;
+  /** How far ahead of the camera the server was being asked to draw. */
+  leadMs: number;
+  roundTripMs?: number;
   plain: boolean;
   coverage: Coverage;
   frameWidth: number;
@@ -73,6 +76,9 @@ const renderOptions: RenderOptions = {
   holeViz: false,
   neighbourFill: true,
   discontinuity: DISCONTINUITY,
+  smoothFill: true,
+  extendEdges: true,
+  cacheEmpty: false,
 };
 
 let mode: Mode = 'reproject';
@@ -176,6 +182,7 @@ function isForCurrentInteraction(frame: ReceivedFrame): boolean {
 }
 
 function handleKeyframe(keyframe: Keyframe, previous?: Keyframe): void {
+  controller?.noteKeyframe(keyframe.camera.position, performance.now());
   if (controller != null && !controller.interacting) {
     const current = resolveCurrentCamera();
     if (current == null || sameView(current, keyframe.camera)) {
@@ -335,6 +342,8 @@ function recordSample(
     viewAgeMs: controller.ageOfView(source.camera.position, t),
     sinceArrivalMs: t - source.receivedAt,
     warpAngle: viewDifference(current, source.camera),
+    leadMs: controller.leadMs,
+    roundTripMs: controller.roundTripMs,
     plain: info.plain,
     coverage,
     frameWidth: source.geometry.frameWidth,
@@ -414,6 +423,16 @@ function updateHud(now: number): void {
             ? 'none, the keyframe has no usable depth'
             : `${viewDifference(current, shown.camera).toFixed(1)}° from frame ${shown.seq}`,
       );
+      const roundTrip =
+        controller.roundTripMs != null
+          ? `a camera's frame is ready ${controller.roundTripMs.toFixed(0)} ms after it is sent`
+          : 'no round trip timed yet';
+      row(
+        'Prediction',
+        controller.predict
+          ? `asks for the view ${controller.leadMs.toFixed(0)} ms ahead; ${roundTrip}`
+          : `off; ${roundTrip}`,
+      );
     }
 
     const { geometry } = latest;
@@ -446,10 +465,24 @@ function updateHud(now: number): void {
     );
     row(
       '  off frame',
-      `${percent(c.uncovered)} in no keyframe, drawn as background`,
+      `${percent(c.uncovered + c.edgeExtended)} in no keyframe, drawn ${
+        c.edgeExtended > 0 && renderOptions.neighbourFill
+          ? "from the frame's edge"
+          : 'as background'
+      }`,
     );
     if (renderOptions.holeViz) {
-      row('', 'cyan cache, orange and red fill, magenta off frame');
+      row(
+        '',
+        "cyan cache, orange and red fill, magenta off frame (pale: frame's edge)",
+      );
+    }
+    const mesh = store.warpSource?.gpu.meshStats;
+    if (mesh != null && mesh.geometry > 0) {
+      row(
+        'Surfaces',
+        `${percent(mesh.steepKept / mesh.geometry)} of the mesh steep but kept, ${percent(mesh.jump / mesh.geometry)} cut at depth jumps`,
+      );
     }
   }
 
@@ -541,6 +574,25 @@ function setOutputScale(choice: number): void {
     String(choice);
 }
 
+/**
+ * The changes made for views from close to the model, switched together so
+ * the same build shows the view with and without them. The mesh is built when
+ * a keyframe arrives, so that part applies from the next keyframe.
+ */
+function setCloseRangeFixes(enabled: boolean): void {
+  renderOptions.smoothFill = enabled;
+  renderOptions.extendEdges = enabled;
+  renderOptions.cacheEmpty = !enabled;
+  if (store != null) store.options.keepSteepSurfaces = enabled;
+  (document.getElementById('close-range') as HTMLInputElement).checked =
+    enabled;
+}
+
+function setPrediction(enabled: boolean): void {
+  if (controller != null) controller.predict = enabled;
+  (document.getElementById('prediction') as HTMLInputElement).checked = enabled;
+}
+
 function setCacheEnabled(enabled: boolean): void {
   if (store == null) return;
   store.options.cacheSize = enabled ? CACHE_SIZE : 0;
@@ -582,6 +634,15 @@ function bindToolbar(): void {
   fillNeighbour.addEventListener('change', () => {
     renderOptions.neighbourFill = fillNeighbour.checked;
   });
+
+  const closeRange = document.getElementById('close-range') as HTMLInputElement;
+  closeRange.addEventListener('change', () =>
+    setCloseRangeFixes(closeRange.checked),
+  );
+  const prediction = document.getElementById('prediction') as HTMLInputElement;
+  prediction.addEventListener('change', () =>
+    setPrediction(prediction.checked),
+  );
 
   const motion = document.getElementById('motion') as HTMLSelectElement;
   motion.addEventListener('change', () => setMotion(motion.value));
@@ -642,6 +703,7 @@ async function start(): Promise<void> {
         }
       : undefined;
   });
+  controller.predict = true;
 
   if (renderer != null) {
     store = new KeyframeStore(renderer, {
@@ -652,6 +714,7 @@ async function start(): Promise<void> {
       // A CPU rasterizer spends its time on vertices; a GPU does not.
       cellBudget: renderer.software ? 25_000 : 4_000_000,
       discontinuity: DISCONTINUITY,
+      keepSteepSurfaces: true,
     });
     store.onKeyframe = handleKeyframe;
   }
@@ -757,6 +820,8 @@ Object.assign(window, {
     setRateLimit,
     setMotion,
     setCacheEnabled,
+    setCloseRangeFixes,
+    setPrediction,
     fit,
     isSettled(): boolean {
       const current = resolveCurrentCamera();

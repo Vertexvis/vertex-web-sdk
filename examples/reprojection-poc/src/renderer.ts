@@ -1,6 +1,6 @@
 import type { CameraModel } from './camera';
 import { mat4Multiply } from './math';
-import type { WarpMesh } from './mesh';
+import type { MeshStats, WarpMesh } from './mesh';
 import {
   blitShader,
   meshShader,
@@ -38,6 +38,7 @@ export interface GpuKeyframe {
   readonly step: number;
   readonly quadCount: number;
   readonly surfelCount: number;
+  readonly meshStats?: MeshStats;
   readonly cells: GPUBuffer;
   readonly color: GPUTexture;
   readonly depth: GPUTexture;
@@ -57,9 +58,26 @@ export interface DrawKeyframe {
 
 export interface RenderOptions {
   holeViz: boolean;
+  /** Draw only what covered each pixel, one flat colour per class. */
+  classMap?: boolean;
   neighbourFill: boolean;
   /** Depth jump, in mesh-cell footprints, that counts as a discontinuity. */
   discontinuity: number;
+  /**
+   * Fill a gap between two surfaces with colour that follows the far surface
+   * along the gap, and a gap at a silhouette with the background colour.
+   * Otherwise each quad of a gap is one flat colour.
+   */
+  smoothFill: boolean;
+  /** Carry the frame's outermost texels outwards where no keyframe reaches. */
+  extendEdges: boolean;
+  /**
+   * Draw the empty background of cached keyframes, at the far plane. That an
+   * older view saw nothing in some direction says little about the current
+   * view once the eye has moved: the claim is exact only for a camera that
+   * turns on the spot.
+   */
+  cacheEmpty: boolean;
 }
 
 /** Fractions of output pixels by what covered them. */
@@ -71,6 +89,9 @@ export interface Coverage {
   cacheBackground: number;
   fillBackground: number;
   fillInterior: number;
+  /** In no keyframe's frame, drawn from the edge of the latest. */
+  edgeExtended: number;
+  /** In no keyframe's frame, drawn as background. */
   uncovered: number;
 }
 
@@ -340,6 +361,7 @@ export class WarpRenderer {
       step: depth?.mesh.step ?? 1,
       quadCount: depth?.mesh.quadCount ?? 0,
       surfelCount: depth?.mesh.surfelCount ?? 0,
+      meshStats: depth?.mesh.stats,
       cells,
       color,
       depth: depthTexture,
@@ -417,7 +439,16 @@ export class WarpRenderer {
     const [r, g, b] = latest.background;
 
     const present = new Float32Array(8);
-    present.set([r, g, b, 1, options.holeViz ? 1 : 0, 0, 0, 0]);
+    present.set([
+      r,
+      g,
+      b,
+      1,
+      options.classMap ? 2 : options.holeViz ? 1 : 0,
+      0,
+      0,
+      0,
+    ]);
     device.queue.writeBuffer(this.presentUniform, 0, present);
 
     const info: RenderInfo = {
@@ -475,6 +506,7 @@ export class WarpRenderer {
       pass.draw(6);
     } else {
       for (const { gpu } of draws) {
+        const cached = gpu !== latest.gpu;
         pass.setBindGroup(0, gpu.bindGroup);
         if (this.quadIndices != null) {
           pass.setIndexBuffer(this.quadIndices, 'uint32');
@@ -487,8 +519,10 @@ export class WarpRenderer {
             pass.drawIndexed(gpu.surfelCount * 6);
           }
         }
-        pass.setPipeline(this.ringPipeline);
-        pass.draw(24);
+        if (!cached || options.cacheEmpty) {
+          pass.setPipeline(this.ringPipeline);
+          pass.draw(24);
+        }
       }
     }
     pass.end();
@@ -543,6 +577,7 @@ export class WarpRenderer {
           if (total > 0) {
             onCoverage({
               uncovered: counts[0] / total,
+              edgeExtended: counts[1] / total,
               fillInterior: counts[2] / total,
               fillBackground: counts[4] / total,
               cacheBackground: counts[5] / total,
@@ -608,6 +643,10 @@ export class WarpRenderer {
     u[44] = camera.ortho ? 1 : 0;
     u[45] = fillMode;
     u[46] = gpu.quadCount * 2;
+    u[47] =
+      (options.smoothFill ? 1 : 0) |
+      (options.extendEdges ? 2 : 0) |
+      (depthBias > 0 && !options.cacheEmpty ? 4 : 0);
 
     this.device.queue.writeBuffer(gpu.uniform, 0, data);
   }

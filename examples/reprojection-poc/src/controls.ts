@@ -20,11 +20,24 @@ export type AutoMotion =
 
 interface CameraSample {
   t: number;
+  camera: LocalCamera;
+}
+
+interface SentCamera {
+  t: number;
   position: Vec3;
+  timed: boolean;
 }
 
 const WHEEL_IDLE_MS = 350;
 const HISTORY_MS = 6000;
+const VIEW_AGE_WINDOW_MS = 2000;
+/** How far back to look for the camera's current rate of movement. */
+const VELOCITY_WINDOW_MS = 120;
+const MAX_LEAD_MS = 500;
+/** Round trips the typical one is the median of. */
+const ROUND_TRIP_SAMPLES = 9;
+const MAX_PREDICTED_TURN = Math.PI / 6;
 
 /**
  * Moves a local camera from pointer input (or a scripted motion) on every
@@ -40,6 +53,21 @@ export class CameraController {
   public startedFrom?: LocalCamera;
   /** Camera updates handed to the SDK since the page loaded. */
   public camerasSent = 0;
+  /**
+   * Ask the server for the view the camera is heading for, not the one it has
+   * now. A frame takes `roundTripMs` to come back, by which time the camera
+   * has moved on, and is then shown until the next one is ready. Asking ahead
+   * by the round trip plus half the time between keyframes puts each keyframe
+   * in the middle of the views it is warped to.
+   */
+  public predict = false;
+  /**
+   * Typical time from sending a camera to having its keyframe ready, while
+   * the camera moves.
+   */
+  public roundTripMs?: number;
+  /** Smoothed time between keyframes while the camera moves. */
+  public keyframeIntervalMs?: number;
 
   private api?: InteractionApi;
   private queue: Promise<void> = Promise.resolve();
@@ -56,6 +84,11 @@ export class CameraController {
     lastAngle: number;
   };
   private readonly history: CameraSample[] = [];
+  private readonly sent: SentCamera[] = [];
+  private readonly roundTrips: number[] = [];
+  /** The camera the server was last given. */
+  private lastSent?: LocalCamera;
+  private lastKeyframeAt = 0;
 
   public constructor(
     private readonly element: HTMLElement,
@@ -104,12 +137,54 @@ export class CameraController {
       this.advanceMotion(now);
     }
     if (this.camera != null) {
-      this.history.push({ t: now, position: this.camera.position });
+      this.history.push({ t: now, camera: this.camera });
       while (this.history.length > 0 && now - this.history[0].t > HISTORY_MS) {
         this.history.shift();
       }
     }
-    this.flush();
+    this.flush(now);
+  }
+
+  /** How far ahead of the camera the server is being asked to draw. */
+  public get leadMs(): number {
+    if (!this.predict || this.roundTripMs == null) return 0;
+    return Math.min(
+      this.roundTripMs + (this.keyframeIntervalMs ?? 0) / 2,
+      MAX_LEAD_MS,
+    );
+  }
+
+  /**
+   * Call when a keyframe is ready to draw. Times the round trip of the camera
+   * update the keyframe was drawn for.
+   */
+  public noteKeyframe(position: Vec3, now: number): void {
+    // Frames that follow the end of an interaction are refined at leisure and
+    // say nothing about how long a frame takes while the camera moves.
+    if (this.camera == null || !this.interacting) return;
+    const interval = now - this.lastKeyframeAt;
+    this.lastKeyframeAt = now;
+    if (interval < 1000) {
+      this.keyframeIntervalMs =
+        this.keyframeIntervalMs == null
+          ? interval
+          : this.keyframeIntervalMs +
+            0.2 * (interval - this.keyframeIntervalMs);
+    }
+    const tolerance = v3.dist(this.camera.position, this.camera.lookAt) * 1e-4;
+    for (let i = this.sent.length - 1; i >= 0; i--) {
+      const sent = this.sent[i];
+      if (v3.dist(sent.position, position) >= tolerance) continue;
+      // A camera that is held still gets several frames; only the first
+      // measures the round trip.
+      if (sent.timed) return;
+      sent.timed = true;
+      this.roundTrips.push(now - sent.t);
+      if (this.roundTrips.length > ROUND_TRIP_SAMPLES) this.roundTrips.shift();
+      const sorted = [...this.roundTrips].sort((a, b) => a - b);
+      this.roundTripMs = sorted[sorted.length >> 1];
+      return;
+    }
   }
 
   /**
@@ -120,7 +195,9 @@ export class CameraController {
     let best: CameraSample | undefined;
     let bestDistance = Infinity;
     for (let i = this.history.length - 1; i >= 0; i--) {
-      const distance = v3.dist(this.history[i].position, position);
+      // A camera that swings back passes the same place twice.
+      if (now - this.history[i].t > VIEW_AGE_WINDOW_MS) break;
+      const distance = v3.dist(this.history[i].camera.position, position);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = this.history[i];
@@ -135,6 +212,8 @@ export class CameraController {
     if (this.interacting) return;
     this.interacting = true;
     this.startedFrom = this.camera;
+    this.lastKeyframeAt = 0;
+    this.lastSent = this.camera;
     this.enqueue(async () => {
       await this.api?.beginInteraction();
     });
@@ -145,25 +224,33 @@ export class CameraController {
     this.interacting = false;
     this.interactionEndedAt = performance.now();
     const camera = this.camera;
-    const send = this.dirty;
+    // The last camera sent may have been a prediction; the interaction has to
+    // end on the camera that is actually shown.
+    const send =
+      this.dirty ||
+      (camera != null &&
+        this.lastSent != null &&
+        !sameCamera(camera, this.lastSent));
     this.dirty = false;
+    this.lastSent = camera;
     this.enqueue(async () => {
       if (send && camera != null) await this.send(camera);
       await this.api?.endInteraction();
     });
   }
 
-  private flush(): void {
-    if (
-      !this.dirty ||
-      this.sending ||
-      !this.interacting ||
-      this.camera == null
-    ) {
-      return;
-    }
-    const camera = this.camera;
+  private flush(now: number): void {
+    if (this.sending || !this.interacting || this.camera == null) return;
+    const camera = this.predicted(now);
+    // A prediction keeps changing for a moment after the camera stops, and
+    // has to be followed by the camera itself.
+    const stale =
+      this.predict &&
+      this.lastSent != null &&
+      !sameCamera(camera, this.lastSent);
+    if (!this.dirty && !stale) return;
     this.dirty = false;
+    this.lastSent = camera;
     this.sending = true;
     this.enqueue(async () => {
       try {
@@ -174,8 +261,65 @@ export class CameraController {
     });
   }
 
+  /** Where the camera will be `leadMs` from now if it keeps moving as it is. */
+  private predicted(now: number): LocalCamera {
+    const camera = this.camera as LocalCamera;
+    const lead = this.leadMs;
+    if (lead <= 0) return camera;
+
+    let past: CameraSample | undefined;
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      if (now - this.history[i].t > VELOCITY_WINDOW_MS) break;
+      past = this.history[i];
+    }
+    if (past == null || now - past.t < 30 || past.camera === camera) {
+      return camera;
+    }
+
+    // Orbit, pan and dolly are a turn of the eye about the look-at point, a
+    // shift of the look-at point, and a change of distance. Carry each on.
+    const ahead = lead / (now - past.t);
+    const before = v3.sub(past.camera.position, past.camera.lookAt);
+    const offset = v3.sub(camera.position, camera.lookAt);
+    const lengthBefore = Math.hypot(before.x, before.y, before.z);
+    const length = Math.hypot(offset.x, offset.y, offset.z);
+    if (lengthBefore <= 0 || length <= 0) return camera;
+
+    const normal = v3.cross(before, offset);
+    const sine = Math.hypot(normal.x, normal.y, normal.z);
+    const angle = Math.atan2(sine, v3.dot(before, offset));
+    let turned = offset;
+    let up = camera.up;
+    if (angle > 1e-7) {
+      const axis = v3.normalize(normal);
+      const turn = Math.min(angle * ahead, MAX_PREDICTED_TURN);
+      turned = v3.rotate(offset, axis, turn);
+      up = v3.rotate(up, axis, turn);
+    }
+    const stretch = Math.min(
+      2,
+      Math.max(0.5, Math.pow(length / lengthBefore, ahead)),
+    );
+    const lookAt = v3.add(
+      camera.lookAt,
+      v3.scale(v3.sub(camera.lookAt, past.camera.lookAt), ahead),
+    );
+    return {
+      ...camera,
+      position: v3.add(lookAt, v3.scale(turned, stretch)),
+      lookAt,
+      up,
+    };
+  }
+
   private async send(camera: LocalCamera): Promise<void> {
     this.camerasSent++;
+    this.sent.push({
+      t: performance.now(),
+      position: camera.position,
+      timed: false,
+    });
+    if (this.sent.length > 240) this.sent.splice(0, 120);
     await this.api?.transformCamera(({ camera: sdkCamera }) =>
       sdkCamera.update({
         position: camera.position,
@@ -328,4 +472,14 @@ export class CameraController {
       if (this.pointer == null && this.motion.kind === 'off') this.end();
     }, WHEEL_IDLE_MS);
   };
+}
+
+function sameCamera(a: LocalCamera, b: LocalCamera): boolean {
+  if (a === b) return true;
+  const tolerance = v3.dist(a.position, a.lookAt) * 1e-9;
+  return (
+    v3.dist(a.position, b.position) <= tolerance &&
+    v3.dist(a.lookAt, b.lookAt) <= tolerance &&
+    v3.dist(a.up, b.up) <= 1e-9
+  );
 }

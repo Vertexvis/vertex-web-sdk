@@ -11,6 +11,9 @@ import type {
 } from './renderer';
 
 const NO_GEOMETRY = 65535;
+/** Texels read for the background colour, and their distance from geometry. */
+const PROBES = 12;
+const CLEARANCE = 12;
 
 export interface Keyframe {
   /**
@@ -97,6 +100,8 @@ export interface KeyframeStoreOptions {
   cellBudget: number;
   /** Depth jump, in mesh-cell footprints, that counts as a discontinuity. */
   discontinuity: number;
+  /** See `MeshParameters.keepSteepSurfaces`. */
+  keepSteepSurfaces: boolean;
 }
 
 export class KeyframeStore {
@@ -132,7 +137,7 @@ export class KeyframeStore {
   private depthOwner?: DepthOwner;
   private background: [number, number, number] = [1, 1, 1];
   private readonly wireDepth = new Map<number, number | null>();
-  private readonly probe = new OffscreenCanvas(1, 1).getContext('2d', {
+  private readonly probe = new OffscreenCanvas(PROBES, 1).getContext('2d', {
     willReadFrequently: true,
   });
 
@@ -340,6 +345,13 @@ export class KeyframeStore {
         texelWorldSize: camera.pixelWorldSize(geometry.frameHeight),
         ortho: camera.ortho,
         discontinuity: this.options.discontinuity,
+        keepSteepSurfaces: this.options.keepSteepSurfaces,
+        frameEdges: {
+          left: geometry.rectX < 1,
+          top: geometry.rectY < 1,
+          right: geometry.rectX + width > geometry.frameWidth - 1,
+          bottom: geometry.rectY + height > geometry.frameHeight - 1,
+        },
       }),
     };
   }
@@ -475,29 +487,51 @@ export class KeyframeStore {
     return undefined;
   }
 
-  /** Reads the colour of a texel the depth buffer marks as empty. */
+  /**
+   * Reads the colour of texels the depth buffer marks as empty. The image is
+   * cropped to the geometry, so its corners and edges are often within a
+   * compression block of a silhouette and tinted by it: only texels well clear
+   * of geometry are read, and the median of several is taken.
+   */
   private estimateBackground(
     image: ImageBitmap,
     depth: Uint16Array | undefined,
   ): [number, number, number] {
     if (depth == null || this.probe == null) return this.background;
     const { width, height } = image;
-    const candidates = [
-      0,
-      width - 1,
-      (height - 1) * width,
-      height * width - 1,
-      (height >> 1) * width,
-      (height >> 1) * width + width - 1,
-    ];
-    const index = candidates.find((i) => depth[i] === NO_GEOMETRY);
-    if (index == null) return this.background;
+    const clear = (x: number, y: number): boolean => {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const sx = Math.min(width - 1, Math.max(0, x + dx * CLEARANCE));
+          const sy = Math.min(height - 1, Math.max(0, y + dy * CLEARANCE));
+          if (depth[sy * width + sx] !== NO_GEOMETRY) return false;
+        }
+      }
+      return true;
+    };
 
-    const x = index % width;
-    const y = Math.floor(index / width);
-    this.probe.drawImage(image, x, y, 1, 1, 0, 0, 1, 1);
-    const [r, g, b] = this.probe.getImageData(0, 0, 1, 1).data;
-    this.background = [r / 255, g / 255, b / 255];
+    const texels: [number, number][] = [];
+    const stride = Math.max(1, Math.floor(Math.min(width, height) / 24));
+    for (let y = 0; y < height && texels.length < PROBES; y += stride) {
+      for (let x = 0; x < width; x += stride) {
+        if (clear(x, y)) {
+          texels.push([x, y]);
+          break;
+        }
+      }
+    }
+    if (texels.length < 3) return this.background;
+
+    texels.forEach(([x, y], i) =>
+      this.probe?.drawImage(image, x, y, 1, 1, i, 0, 1, 1),
+    );
+    const data = this.probe.getImageData(0, 0, texels.length, 1).data;
+    const median = (channel: number): number => {
+      const values = texels.map((_, i) => data[i * 4 + channel]);
+      values.sort((p, q) => p - q);
+      return values[values.length >> 1] / 255;
+    };
+    this.background = [median(0), median(1), median(2)];
     return this.background;
   }
 }
