@@ -1,0 +1,154 @@
+html,
+body {
+  background: #10151c;
+  color: #e6ebf2;
+  display: flex;
+  flex-direction: column;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  font-size: 13px;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  width: 100%;
+}
+
+#toolbar {
+  align-items: center;
+  background: #18202b;
+  border-bottom: 1px solid #2a3544;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 8px 12px;
+}
+
+.group {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+}
+
+.group-label {
+  color: #8d9bb0;
+  margin-right: 4px;
+}
+
+.group label:not(.group-label) {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  margin-right: 8px;
+}
+
+button,
+select {
+  background: #232e3d;
+  border: 1px solid #344357;
+  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 10px;
+}
+
+button:hover,
+select:hover {
+  border-color: #5b7396;
+}
+
+button.active {
+  background: #2f6fde;
+  border-color: #2f6fde;
+  color: #fff;
+}
+
+#stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  touch-action: none;
+  user-select: none;
+}
+
+.pane {
+  background: #fff;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.pane canvas,
+.pane vertex-viewer {
+  display: block;
+  height: 100%;
+  left: 0;
+  position: absolute;
+  top: 0;
+  width: 100%;
+}
+
+.pane canvas[hidden] {
+  display: none;
+}
+
+#stage[data-mode='sdk'] #pane-warp {
+  display: none;
+}
+
+#stage[data-mode='reproject'] .pane-label#sdk-label {
+  display: none;
+}
+
+#stage[data-mode='split'] #pane-sdk {
+  right: 50%;
+}
+
+#stage[data-mode='split'] #pane-warp {
+  border-left: 2px solid #10151c;
+  left: 50%;
+}
+
+.pane-label {
+  background: rgb(16 21 28 / 78%);
+  border-radius: 4px;
+  bottom: 10px;
+  left: 10px;
+  padding: 4px 8px;
+  pointer-events: none;
+  position: absolute;
+}
+
+#hud {
+  background: rgb(16 21 28 / 84%);
+  border-radius: 6px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 330px;
+  padding: 10px 12px;
+  pointer-events: none;
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  white-space: pre;
+}
+
+#message {
+  background: #3a1d22;
+  border: 1px solid #a8434f;
+  border-radius: 6px;
+  left: 50%;
+  max-width: 70%;
+  padding: 14px 18px;
+  position: absolute;
+  top: 40%;
+  transform: translate(-50%, -50%);
+  white-space: pre-wrap;
+}

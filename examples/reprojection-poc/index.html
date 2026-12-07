@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" xml:lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Client-side reprojection proof of concept</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./src/main.ts"></script>
+  </head>
+  <body>
+    <header id="toolbar">
+      <div class="group" role="group" aria-label="View">
+        <span class="group-label">View</span>
+        <button data-mode="sdk">Today</button>
+        <button data-mode="reproject" class="active">Reprojected</button>
+        <button data-mode="split">Side by side</button>
+      </div>
+
+      <div class="group" role="group" aria-label="Keyframes per second">
+        <span class="group-label">Keyframes/s</span>
+        <button data-rate="all" class="active">All</button>
+        <button data-rate="15">15</button>
+        <button data-rate="8">8</button>
+        <button data-rate="5.5">5.5</button>
+        <button data-rate="3">3</button>
+      </div>
+
+      <div class="group">
+        <span class="group-label">Holes</span>
+        <label><input type="checkbox" id="hole-viz" /> Show</label>
+        <label>
+          <input type="checkbox" id="fill-cache" checked /> Keyframe cache
+        </label>
+        <label>
+          <input type="checkbox" id="fill-neighbour" checked /> Neighbour fill
+        </label>
+      </div>
+
+      <div class="group">
+        <label class="group-label" for="motion">Motion</label>
+        <select id="motion">
+          <option value="off">Pointer</option>
+          <option value="orbit:20">Orbit 20°/s</option>
+          <option value="orbit:45">Orbit 45°/s</option>
+          <option value="orbit:90">Orbit 90°/s</option>
+          <option value="swing:45">Swing ±25° at 45°/s</option>
+        </select>
+        <button id="fit">Fit</button>
+      </div>
+
+      <div class="group">
+        <label class="group-label" for="mesh-step">Mesh step</label>
+        <select id="mesh-step">
+          <option value="0">Auto</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="4">4</option>
+        </select>
+        <label class="group-label" for="output-scale">Output</label>
+        <select id="output-scale">
+          <option value="0">Auto</option>
+          <option value="1">100%</option>
+          <option value="0.5">50%</option>
+        </select>
+      </div>
+    </header>
+
+    <main id="stage" data-mode="reproject">
+      <section id="pane-sdk" class="pane">
+        <vertex-viewer
+          id="viewer"
+          depth-buffers="all"
+          camera-controls="false"
+        ></vertex-viewer>
+        <canvas id="today-canvas" hidden></canvas>
+        <div class="pane-label" id="sdk-label">Today: SDK image</div>
+      </section>
+      <section id="pane-warp" class="pane">
+        <canvas id="warp-canvas"></canvas>
+        <div class="pane-label" id="warp-label">Reprojected on the client</div>
+      </section>
+      <aside id="hud" aria-live="off"></aside>
+      <div id="message" hidden></div>
+    </main>
+  </body>
+</html>
