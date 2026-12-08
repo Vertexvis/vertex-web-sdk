@@ -113,8 +113,25 @@ interface CaptureTargets {
   zbuffer: GPUTexture;
 }
 
+/** Display-only knobs for diagnosing coverage; the planner's score ignores them. */
+export interface Tuning {
+  radiusScale: number;
+  billboard: boolean;
+  /** Discs facing away from the eye by more than this cosine are culled. */
+  cull: number;
+  minPixels: number;
+}
+
+export const defaultTuning: Tuning = {
+  radiusScale: 1,
+  billboard: false,
+  cull: -0.35,
+  minPixels: 1,
+};
+
 export class SurfelCloud {
   public box?: QuantBox;
+  public tuning: Tuning = { ...defaultTuning };
   public captureId = 0;
   public readonly capacity: number;
 
@@ -185,8 +202,8 @@ export class SurfelCloud {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     this.capUniform = uniform(144);
-    this.viewUniform = uniform(160);
-    this.scoreUniform = uniform(160);
+    this.viewUniform = uniform(176);
+    this.scoreUniform = uniform(176);
     this.maintUniform = uniform(16);
     this.statsReadback = device.createBuffer({
       size: CTRL_WORDS * 4,
@@ -706,7 +723,7 @@ export class SurfelCloud {
     const right = v3.normalize(v3.cross(dir, view.up));
     const up = v3.cross(right, dir);
     const tanHalf = Math.tan(fov / 2);
-    const data = new ArrayBuffer(160);
+    const data = new ArrayBuffer(176);
     const f = new Float32Array(data);
     const u = new Uint32Array(data);
     f.set(viewProj, 0);
@@ -726,6 +743,13 @@ export class SurfelCloud {
     u[31] = lit ? 1 : 0;
     f.set([box.origin.x, box.origin.y, box.origin.z, 0], 32);
     f.set([box.cell.x, box.cell.y, box.cell.z, 0], 36);
+    // A score pixel spans many display pixels; a whole one as the minimum disc
+    // would hide every gap smaller than that from the planner.
+    const t =
+      target === this.scoreUniform
+        ? { ...defaultTuning, minPixels: 0.5 }
+        : this.tuning;
+    f.set([t.radiusScale, t.billboard ? 1 : 0, t.cull, t.minPixels], 40);
     this.device.queue.writeBuffer(target, 0, data);
   }
 

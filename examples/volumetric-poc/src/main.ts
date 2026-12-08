@@ -29,7 +29,7 @@ import {
 
 const params = new URLSearchParams(location.search);
 const SCORE_WIDTH = 128;
-const BACKGROUND: [number, number, number] = [1, 1, 1];
+let BACKGROUND: [number, number, number] = [1, 1, 1];
 
 const viewer = document.getElementById('viewer') as HTMLVertexViewerElement;
 const stage = document.getElementById('stage') as HTMLElement;
@@ -388,7 +388,7 @@ async function maintain(): Promise<void> {
 
 function resizeCanvas(): void {
   const dpr = window.devicePixelRatio || 1;
-  const scale = state.software ? 0.5 : 1;
+  const scale = Number(params.get('scale') ?? (state.software ? 0.5 : 1));
   const w = Math.max(1, Math.round(stage.clientWidth * dpr * scale));
   const h = Math.max(1, Math.round(stage.clientHeight * dpr * scale));
   if (canvas.width !== w || canvas.height !== h) {
@@ -711,6 +711,9 @@ Object.assign(window, {
       state.mode = mode;
     },
     setCamera: (camera: UserCamera) => state.controller.set(camera),
+    setBackground: (rgb: [number, number, number]) => {
+      BACKGROUND = rgb;
+    },
     async bench(frames = 20): Promise<number | undefined> {
       const { cloud, bounds, controller } = state;
       if (cloud == null || bounds == null || controller.camera == null)

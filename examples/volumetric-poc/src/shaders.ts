@@ -64,6 +64,40 @@ fn decodeNormal(e: u32) -> vec3f {
   n = vec3f(n.xy + select(vec2f(t), vec2f(-t), n.xy >= vec2f(0.0)), n.z);
   return normalize(n);
 }
+
+const PI: f32 = 3.14159265;
+// Surfels sampled at a grazing angle are ellipses, stretched along the slope.
+// Flag bits 19..26 hold the major axis angle in the tangent basis, [0, pi);
+// bits 27..31 hold the major / minor radius ratio as 1 + k / 5.
+const SHAPE_MASK: u32 = 0xFFF80000u;
+const MAX_STRETCH: f32 = 7.2;
+
+struct Basis {
+  t1: vec3f,
+  t2: vec3f,
+}
+
+fn tangentBasis(n: vec3f) -> Basis {
+  let a = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+  var b: Basis;
+  b.t1 = normalize(cross(n, a));
+  b.t2 = cross(n, b.t1);
+  return b;
+}
+
+fn encodeShape(angle: f32, stretch: f32) -> u32 {
+  let a = u32(clamp(round(angle / PI * 256.0), 0.0, 256.0)) & 0xFFu;
+  let k = u32(clamp(ceil((stretch - 1.0) * 5.0 - 0.01), 0.0, 31.0));
+  return (a << 19u) | (k << 27u);
+}
+
+fn stretchOf(m: u32) -> f32 {
+  return 1.0 + f32(m >> 27u) / 5.0;
+}
+
+fn angleOf(m: u32) -> f32 {
+  return f32((m >> 19u) & 0xFFu) / 256.0 * PI;
+}
 `;
 
 const captureCommon = /* wgsl */ `
@@ -168,7 +202,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   let f = toFrame(w);
   var z = f.z;
   if ((m & COVERED) != 0u) { z += radius / cap.range; }
-  let rpx = max(radius / pixelWorld(), 0.75);
+  let rpx = max(radius * stretchOf(m) / pixelWorld(), 0.75);
   let q = frameToRaster(f.xy) + CORNERS[vi] * rpx;
   out.pos = vec4f(q.x / cap.imageSize.x * 2.0 - 1.0, 1.0 - q.y / cap.imageSize.y * 2.0, z, 1.0);
   out.index = s + 1u;
@@ -232,31 +266,59 @@ fn allocate() -> u32 {
 
 struct Neighbour {
   w: vec3f,
+  dz: f32,
   ok: bool,
-  edge: bool,
 }
 
-fn neighbour(p: vec2i, P: vec3f, limit: f32) -> Neighbour {
+fn neighbour(p: vec2i, P: vec3f) -> Neighbour {
   var n: Neighbour;
   n.ok = false;
-  n.edge = false;
   let d = depthAt(p);
   if (d == NO_DEPTH) { return n; }
-  let w = unproject(vec2u(p), d);
-  if (abs(dot(w - P, cap.dir)) > limit) {
-    n.edge = true;
-    return n;
-  }
-  n.w = w;
+  n.w = unproject(vec2u(p), d);
+  n.dz = dot(n.w - P, cap.dir);
   n.ok = true;
   return n;
 }
 
-fn tangent(a: Neighbour, b: Neighbour, P: vec3f) -> vec4f {
-  if (a.ok && b.ok) { return vec4f(b.w - a.w, 1.0); }
-  if (b.ok) { return vec4f(b.w - P, 1.0); }
-  if (a.ok) { return vec4f(P - a.w, 1.0); }
-  return vec4f(0.0);
+fn smoothAxis(a: Neighbour, b: Neighbour, limit: f32, steep: f32) -> bool {
+  if (!a.ok || !b.ok) { return false; }
+  if (abs(a.dz) < limit && abs(b.dz) < limit) { return true; }
+  return abs(a.dz + b.dz) < limit && max(abs(a.dz), abs(b.dz)) < steep;
+}
+
+fn rimAt(p: vec2i, P: vec3f, k: i32, f: f32) -> bool {
+  let limit = 4.0 * f * f32(k) + 3.0 * depthQuantum();
+  let steep = 12.0 * f * f32(k) + 3.0 * depthQuantum();
+  return !smoothAxis(neighbour(p + vec2i(-k, 0), P), neighbour(p + vec2i(k, 0), P), limit, steep) ||
+    !smoothAxis(neighbour(p + vec2i(0, -k), P), neighbour(p + vec2i(0, k), P), limit, steep);
+}
+
+struct Tangent {
+  t: vec3f,
+  ok: bool,
+}
+
+// A steep but smooth surface (both neighbours on a line through P) is
+// continuous even when its depth step exceeds \`limit\`; otherwise a large depth
+// step marks a discontinuity.
+fn tangent(a: Neighbour, b: Neighbour, P: vec3f, limit: f32, steep: f32) -> Tangent {
+  var out: Tangent;
+  out.ok = true;
+  if (a.ok && b.ok && abs(a.dz + b.dz) < limit && max(abs(a.dz), abs(b.dz)) < steep) {
+    out.t = b.w - a.w;
+    return out;
+  }
+  let aOk = a.ok && abs(a.dz) < limit;
+  let bOk = b.ok && abs(b.dz) < limit;
+  if (bOk) {
+    out.t = b.w - P;
+  } else if (aOk) {
+    out.t = P - a.w;
+  } else {
+    out.ok = false;
+  }
+  return out;
 }
 
 @compute @workgroup_size(1)
@@ -276,17 +338,19 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
 
   let f = pixelWorld();
   let stp = i32(max(cap.stride, 1u));
-  let limit = 4.0 * f * f32(stp) + 3.0 * depthQuantum();
-  let l = neighbour(p + vec2i(-stp, 0), P, limit);
-  let r = neighbour(p + vec2i(stp, 0), P, limit);
-  let u = neighbour(p + vec2i(0, -stp), P, limit);
-  let b = neighbour(p + vec2i(0, stp), P, limit);
-  let tx = tangent(l, r, P);
-  let ty = tangent(u, b, P);
+  let pitch = f * f32(stp);
+  let limit = 4.0 * pitch + 3.0 * depthQuantum();
+  let steep = 12.0 * pitch + 3.0 * depthQuantum();
+  let l = neighbour(p + vec2i(-stp, 0), P);
+  let r = neighbour(p + vec2i(stp, 0), P);
+  let u = neighbour(p + vec2i(0, -stp), P);
+  let b = neighbour(p + vec2i(0, stp), P);
+  let tx = tangent(l, r, P, limit, steep);
+  let ty = tangent(u, b, P, limit, steep);
   var n = -cap.dir;
   var normalOk = false;
-  if (tx.w > 0.0 && ty.w > 0.0) {
-    let c = cross(tx.xyz, ty.xyz);
+  if (tx.ok && ty.ok) {
+    let c = cross(tx.t, ty.t);
     if (dot(c, c) > 0.0) {
       n = normalize(c);
       if (dot(n, cap.dir) > 0.0) { n = -n; }
@@ -294,9 +358,27 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   let facing = max(-dot(n, cap.dir), 0.0);
-  let edge = l.edge || r.edge || u.edge || b.edge;
-  let conf = select(1.0, 0.35, edge) * select(0.5, 1.0, normalOk) * clamp(facing * 1.5, 0.2, 1.0);
-  let rNew = 0.71 * f * f32(stp) / max(facing, 0.4);
+  // Antialiasing and JPEG ringing blend the colour of samples within a couple
+  // of pixels of the background or a depth step with whatever lies beyond.
+  var rim = !smoothAxis(l, r, limit, steep) || !smoothAxis(u, b, limit, steep);
+  for (var k = 1; k <= 2 && !rim; k++) {
+    if (k == stp) { continue; }
+    rim = rimAt(p, P, k, f);
+  }
+  let conf = select(1.0, 0.3, rim) * select(0.5, 1.0, normalOk) * clamp(facing * 1.5, 0.2, 1.0);
+  // Samples are pitch apart across the slope and pitch / facing along it.
+  // Rim samples stretch less so that their unreliable colour spreads less.
+  let rNew = 0.71 * pitch;
+  var shape = 0u;
+  if (normalOk) {
+    let along = cap.dir - n * dot(cap.dir, n);
+    if (dot(along, along) > 1e-8) {
+      let basis = tangentBasis(n);
+      var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
+      if (angle < 0.0) { angle += PI; }
+      shape = encodeShape(angle, min(1.0 / max(facing, 0.15), select(MAX_STRETCH, 2.0, rim)));
+    }
+  }
 
   var best = NONE;
   var bestDz = 1e30;
@@ -310,12 +392,15 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       let m = mflags[s];
       if ((m & ALIVE) == 0u) { continue; }
       let ws = decodePos(pos[s], cap.box);
-      let rs = unpack2x16float(rc[s]).x;
+      let rs = unpack2x16float(rc[s]).x * stretchOf(m);
       let dz = abs(dot(P - ws, cap.dir));
       if (dz > max(2.0 * rs, 3.0 * f) + 4.0 * depthQuantum()) { continue; }
       if (normalOk && (m & NORMAL_OK) != 0u && dot(n, decodeNormal(nrm[s])) < 0.5) { continue; }
-      if (dz < bestDz) {
-        bestDz = dz;
+      // Coarse backing shows between fine surfels in the index map; matching
+      // it would insert a duplicate of the fine surfel beside it.
+      let score = dz + select(0.0, 1e20, (m & COVERED) != 0u);
+      if (score < bestDz) {
+        bestDz = score;
         best = s;
       }
     }
@@ -327,9 +412,25 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   if (best != NONE) {
     let m = mflags[best];
     let old = unpack2x16float(rc[best]);
-    if (rNew >= 0.6 * old.x) {
+    // Finer by more than the planner's coarse threshold (1.6) must refine, or
+    // a capture matched to the view would confirm surfels the planner wants
+    // replaced and the planner would never converge.
+    let finer = rNew < 0.65 * old.x;
+    let finerAlongSlope = rNew * stretchOf(shape) < 0.65 * old.x * stretchOf(m);
+    if (!finer && !finerAlongSlope) {
       // Same or coarser sample: the surfel is still there.
-      mflags[best] = (m & 0xFFFF0000u) | (cap.captureId & 0xFFFFu);
+      var flags = m & 0xFFFF0000u;
+      if (normalOk) {
+        // Average normals across views; a single view's estimate is noisy.
+        if ((m & NORMAL_OK) != 0u) {
+          let w = 0.5 * conf / (old.y + 0.5 * conf);
+          nrm[best] = encodeNormal(normalize(mix(decodeNormal(nrm[best]), n, w)));
+        } else {
+          nrm[best] = encodeNormal(n);
+          flags |= NORMAL_OK;
+        }
+      }
+      mflags[best] = flags | (cap.captureId & 0xFFFFu);
       rc[best] = pack2x16float(vec2f(old.x, min(old.y + 0.5 * conf, 1.0)));
       if (rNew < 1.6 * old.x && (cap.lit != 0u || old.y < conf)) {
         let blend = select(0.3, 1.0, old.y < conf * 0.5);
@@ -350,7 +451,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   nrm[slot] = encodeNormal(n);
   col[slot] = pack4x8unorm(colour);
   rc[slot] = pack2x16float(vec2f(rNew, conf));
-  mflags[slot] = ALIVE | select(0u, NORMAL_OK, normalOk) | (cap.captureId & 0xFFFFu);
+  mflags[slot] = ALIVE | select(0u, NORMAL_OK, normalOk) | shape | (cap.captureId & 0xFFFFu);
   atomicAdd(&ctrl.inserted, 1u);
 }
 
@@ -405,7 +506,7 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (valid < 4u) { return; }
   let v = unpack2x16float(rc[s]);
-  let tol = max(2.0 * v.x, 3.0 * pixelWorld()) + 4.0 * depthQuantum();
+  let tol = max(2.0 * v.x * stretchOf(m), 3.0 * pixelWorld()) + 4.0 * depthQuantum();
   if (f.z * cap.range < nearest - tol) {
     let c = v.y - 0.4;
     if (c <= 0.0) {
@@ -479,6 +580,9 @@ struct View {
   camDir: vec3f,
   lit: u32,
   box: Box,
+  // Diagnostics: disc radius scale, billboard (1) or oriented discs (0),
+  // back-face cull threshold, minimum radius in pixels.
+  tune: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -513,19 +617,26 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   let normalOk = (m & NORMAL_OK) != 0u;
   let n = decodeNormal(nrm[s]);
   // Estimated normals are noisy, so only clearly back-facing discs are culled.
-  if (normalOk && dot(n, v) < -0.35) { return out; }
+  let oriented = normalOk && view.tune.y == 0.0;
+  if (oriented && dot(n, v) < view.tune.z) { return out; }
   let rcv = unpack2x16float(rc[s]);
-  let radius = max(rcv.x, view.pixelAngle * dist);
+  let minRadius = view.tune.w * view.pixelAngle * dist;
+  let major = max(rcv.x * stretchOf(m) * view.tune.x, minRadius);
 
   var t1 = view.camRight;
   var t2 = view.camUp;
-  if (normalOk) {
-    let a = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9);
-    t1 = normalize(cross(n, a));
-    t2 = cross(n, t1);
+  var radii = vec2f(major);
+  if (oriented) {
+    let basis = tangentBasis(n);
+    let angle = angleOf(m);
+    let c = cos(angle);
+    let sn = sin(angle);
+    t1 = basis.t1 * c + basis.t2 * sn;
+    t2 = basis.t2 * c - basis.t1 * sn;
+    radii.y = max(rcv.x * view.tune.x, minRadius);
   }
   let corner = CORNERS[vi];
-  var q = w + (t1 * corner.x + t2 * corner.y) * radius;
+  var q = w + t1 * corner.x * radii.x + t2 * corner.y * radii.y;
   if ((m & COVERED) != 0u) { q -= v * rcv.x; }
   out.pos = view.viewProj * vec4f(q, 1.0);
   out.uv = corner;

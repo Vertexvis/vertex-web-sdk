@@ -284,60 +284,77 @@ export class CapturePlanner {
     const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
     const sphere = sphereOf(context.bounds);
 
-    for (const c of candidates) {
-      if (c.need < this.options.minNeedPixels) break;
-      const depths: number[] = [];
-      let sx = 0;
-      let sy = 0;
-      for (let y = c.y; y < c.y + winH; y++) {
-        for (let x = c.x; x < c.x + winW; x++) {
-          const i = y * w + x;
-          if (analysis.need[i] === 0) continue;
-          sx += x;
-          sy += y;
-          const d = analysis.depth[i];
-          if (Number.isFinite(d) && d > 0) depths.push(d);
-        }
-      }
-      if (depths.length === 0) continue;
-      depths.sort((a, b) => a - b);
-      const depth = depths[depths.length >> 1];
-      const cx = ((c.x + winW / 2) * 0.5 + (sx / c.need + 0.5) * 0.5) / w;
-      const cy = ((c.y + winH / 2) * 0.5 + (sy / c.need + 0.5) * 0.5) / h;
-      const ndcX = cx * 2 - 1;
-      const ndcY = 1 - cy * 2;
-      const ray = v3.normalize(
-        v3.add(
-          dir,
-          v3.add(
-            v3.scale(right, ndcX * tanHalf * aspect),
-            v3.scale(up, ndcY * tanHalf),
-          ),
-        ),
-      );
-      const target = v3.add(
-        eye,
-        v3.scale(ray, depth / Math.max(v3.dot(ray, dir), 0.2)),
-      );
-      const captureDir = v3.normalize(v3.sub(target, eye));
-      const fovHeight = Math.min(
-        2 * sphere.radius,
-        (2 * tanHalf * depth * context.captureHeight) / context.viewHeight,
-      );
-      const seen = this.tried.some(
+    const isSeen = (captureDir: Vec3, fovHeight: number): boolean =>
+      this.tried.some(
         (t) =>
           v3.dot(t.dir, captureDir) > Math.cos(Math.PI / 180) &&
           Math.abs(Math.log(t.fovHeight / fovHeight)) < 0.2,
       );
-      if (seen) continue;
-      return {
-        kind: 'focus',
-        dir: captureDir,
-        up: orthogonalUp(captureDir, view.up),
-        target,
-        fovHeight,
-        stride: 1,
-      };
+
+    for (const c of candidates) {
+      if (c.need < this.options.minNeedPixels) break;
+      let pixels: { x: number; y: number; depth: number }[] = [];
+      for (let y = c.y; y < c.y + winH; y++) {
+        for (let x = c.x; x < c.x + winW; x++) {
+          const i = y * w + x;
+          if (analysis.need[i] === 0) continue;
+          const d = analysis.depth[i];
+          if (Number.isFinite(d) && d > 0) pixels.push({ x, y, depth: d });
+        }
+      }
+      if (pixels.length === 0) continue;
+      pixels.sort((a, b) => a.depth - b.depth);
+
+      // A capture matched to the median depth leaves nearer surfaces coarse.
+      // When that capture has been tried, aim one matched to the nearer half.
+      for (let level = 0; level < 3; level++) {
+        if (level > 0) {
+          if (pixels.length < this.options.minNeedPixels) break;
+          pixels = pixels.slice(0, Math.ceil(pixels.length / 2));
+        }
+        const depth = pixels[pixels.length >> 1].depth;
+        let sx = 0;
+        let sy = 0;
+        for (const p of pixels) {
+          sx += p.x;
+          sy += p.y;
+        }
+        const mx = sx / pixels.length + 0.5;
+        const my = sy / pixels.length + 0.5;
+        const cx =
+          level === 0 ? ((c.x + winW / 2) * 0.5 + mx * 0.5) / w : mx / w;
+        const cy =
+          level === 0 ? ((c.y + winH / 2) * 0.5 + my * 0.5) / h : my / h;
+        const ndcX = cx * 2 - 1;
+        const ndcY = 1 - cy * 2;
+        const ray = v3.normalize(
+          v3.add(
+            dir,
+            v3.add(
+              v3.scale(right, ndcX * tanHalf * aspect),
+              v3.scale(up, ndcY * tanHalf),
+            ),
+          ),
+        );
+        const target = v3.add(
+          eye,
+          v3.scale(ray, depth / Math.max(v3.dot(ray, dir), 0.2)),
+        );
+        const captureDir = v3.normalize(v3.sub(target, eye));
+        const fovHeight = Math.min(
+          2 * sphere.radius,
+          (2 * tanHalf * depth * context.captureHeight) / context.viewHeight,
+        );
+        if (isSeen(captureDir, fovHeight)) continue;
+        return {
+          kind: 'focus',
+          dir: captureDir,
+          up: orthogonalUp(captureDir, view.up),
+          target,
+          fovHeight,
+          stride: 1,
+        };
+      }
     }
     return undefined;
   }

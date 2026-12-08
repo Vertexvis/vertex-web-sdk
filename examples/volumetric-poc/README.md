@@ -39,12 +39,13 @@ Then open <http://127.0.0.1:8088/examples/volumetric-poc/>.
 1. The stream is opened with an orthographic camera. The first frame gives the scene's bounding box, which fixes the cloud's quantisation box (the box plus a 10% margin) and frames the user's camera.
 2. Six **overview captures** along the axes, each fitted to the bounding sphere and fused at every second pixel, give a coarse layer of the whole exterior.
 3. After that, every capture slot (at most `Captures/s` a second, one capture in flight) draws the cloud from the user's camera at 128 pixels wide and reads back, per pixel, whether a surfel covers it and how its size compares with a display pixel. Empty pixels walled in by surfels count as **holes**; surfels more than 1.6 times too large count as **coarse**. While the camera moves, this is done for where the camera is predicted to be when the capture arrives (measured latency plus half a slot).
-4. If the view needs more than 1%, a **focus capture** is aimed at the capture-sized window of the view with the most need, sized so a capture pixel matches a display pixel at that depth. Windows already tried for this view are skipped, so gaps that are really empty space (holes through parts) do not cause a loop. Otherwise the planner reports `converged` and the server is left alone.
+4. If the view needs more than 1%, a **focus capture** is aimed at the capture-sized window of the view with the most need, sized so a capture pixel matches a display pixel at that depth. A capture matched to the window's median depth leaves nearer surfaces coarse, so once a window has been tried it is tried again matched to the nearer half of its need, then the nearer quarter. Captures already tried for this view are skipped, so gaps that are really empty space (holes through parts) do not cause a loop. Otherwise the planner reports `converged` and the server is left alone.
 
 Each capture is fused in four GPU passes:
 
 - **Index map.** The cloud is drawn from the capture's camera, writing each pixel's surfel slot.
-- **Associate.** One thread per capture sample unprojects it to a world point, estimates a normal from its neighbours, and looks for a surfel within one pixel and a small depth tolerance. A match that is the same size or finer is confirmed. A sample about 1.7 times finer or more than the surfel it lands on is inserted as a new surfel, and the old one is flagged _covered_: it stays as backing and is drawn pushed back by its radius. With no match the sample is inserted.
+- **Associate.** One thread per capture sample unprojects it to a world point, estimates a normal from its neighbours, and looks for a surfel within one pixel and a small depth tolerance, preferring surfels that are not covered. A neighbour counts as the same surface when its depth step is small or when it lies on a line with the opposite neighbour, so steep but smooth surfaces keep their normals. A match within about 1.5 times the sample's size is confirmed, and its normal is averaged with the sample's. A sample about 1.5 times finer or more, across or along the slope, than the surfel it lands on is inserted as a new surfel, and the old one is flagged _covered_: it stays as backing and is drawn pushed back by its radius. With no match the sample is inserted.
+  A sample on a surface seen at an angle is an ellipse: its radius is 0.71 capture pixels across the slope and that divided by the facing cosine (at most 6.7 times) along it, so neighbouring samples overlap without growing sideways. Samples within two pixels of the background or a depth step take their colour from antialiased or JPEG-ringed pixels, so they get low confidence (a later sample replaces their colour) and stretch at most twice.
 - **Settle.** Free-list and draw-count bookkeeping.
 - **Carve.** Every surfel that projects into the capture where it shows background, or clearly in front of the observed surface, loses confidence and is removed when it runs out.
 
@@ -52,7 +53,7 @@ When the cloud is full, covered surfels are evicted first, then those not confir
 
 ### Surfel record
 
-24 bytes per surfel in five storage buffers: position as three 21-bit fixed-point values packed into two 32-bit words, an octahedral normal (2 × 16 bit), RGBA8 colour, radius and confidence as two 16-bit floats, and 32 bits of flags (last capture seen, alive, covered, normal reliable). 2 M surfels take 46 MiB.
+24 bytes per surfel in five storage buffers: position as three 21-bit fixed-point values packed into two 32-bit words, an octahedral normal (2 × 16 bit), RGBA8 colour, radius and confidence as two 16-bit floats, and 32 bits of flags: last capture seen (16 bits), alive, covered, normal reliable, and the ellipse's major-axis angle (8 bits) and stretch (5 bits). 2 M surfels take 46 MiB.
 
 ### Unprojection
 
@@ -99,7 +100,9 @@ URL parameters: `capture`, `capacity` (as above), `rate`, `lit=1` (server lighti
 | **Planner**      | What the planner did last and why.                                                                                                     |
 | **Need**         | Holes and coarse pixels in the latest scoring render.                                                                                  |
 
-`window.poc` exposes the state, capture records (`poc.records`), the per-frame log (`poc.frameLog`), `poc.flush()`, `poc.setMotion()`, `poc.setMode()`, `poc.setCamera()` and `poc.bench(frames)` for scripted runs.
+`scale` sets the drawing resolution against the window (default 1 with a GPU, 0.5 without).
+
+`window.poc` exposes the state, capture records (`poc.records`), the per-frame log (`poc.frameLog`), `poc.flush()`, `poc.setMotion()`, `poc.setMode()`, `poc.setCamera()`, `poc.setBackground([r, g, b])` and `poc.bench(frames)` for scripted runs. A bright background such as `[1, 0, 1]` makes holes obvious. `poc.state.cloud.tuning` changes how the display (not the planner's scoring) draws surfels, for diagnosing coverage: `radiusScale`, `billboard` (camera-facing discs instead of oriented ellipses), `cull` (back-face cosine, default -0.35) and `minPixels` (smallest radius in display pixels).
 
 ## Measured so far
 
@@ -107,9 +110,11 @@ On the public example scene (platprod), in headless Chrome 157 on SwiftShader We
 
 - **Unprojection:** 100% of sampled points inside the bounds on every capture, spanning 0.65 to 0.99 of each axis, so the ray formula above holds.
 - **Captures:** about 210 ms from sending a camera to a decoded capture. 60 to 200 KiB per capture. Depth comes only with the first frame of each capture; the two refinement frames that follow carry none, and the first frame is marked partial.
-- **Start-up:** six overviews and eight to nine focus captures reach `converged` with about 300 k surfels and 2.5% of the view still flagged, which is mostly empty space through the frame.
+- **Start-up:** six overviews and about 18 focus captures reach `converged` with about 270 k surfels and 2.5% of the view still flagged, which is mostly empty space through the frame. The cloud briefly reaches its 400 k capacity and evicts covered surfels on the way.
 - **Orbit at 45°/s:** 1.4 captures a second (on SwiftShader the scoring readback waits behind 200 ms display frames). The predicted view's need stays between 1.6% and 4.8%, and the cloud filled to its 400 k capacity and evicted.
 - **Display:** about 150 to 230 ms per frame at 700 × 365 for 300 k surfels. This is CPU rasterisation, so it says nothing about a GPU. Drawing one non-instanced triangle list instead of one instance per surfel cut it from 3.8 s.
+
+- **Screen-door surfaces** (fixed): surfaces seen at an angle in a capture had regular gaps, because discs were sized for at most 2.5 times the capture pixel while samples on a slope are spaced pitch / facing apart, and because neighbours on slopes steeper than facing 0.24 were taken for depth edges (no normal, small camera-facing disc). Noisy per-capture normals also speckled the headlight shading. With elliptical surfels, the slope-aware continuity test and averaged normals, at 1400 × 730 with a 2 M cloud: the default view's need fell from 33.8% to 9.5% and a 4× close-up's from 27.6% (planner stuck) to 1.1%, with no coarse pixels left; the rear wing's slits and the tyres' speckle are gone.
 
 Not measured yet: frame time, capture rate and fusion cost on real GPUs; image quality against the server's perspective frame (there is only the visual inset, no pixel metric); interiors; scene changes beyond the flush-on-change rule.
 
@@ -121,4 +126,7 @@ Not measured yet: frame time, capture rate and fusion cost on real GPUs; image q
 - **Ground surface in orthographic frames.** On the example scene, orthographic captures contain a light grey surface below the car, with depth, that the perspective frame does not show. It becomes surfels.
 - **16-bit depth** gives a step of 2r / 65535 at every zoom. Close-up captures would need 24- or 32-bit depth.
 - **Exposure:** captures can be taken from any direction around the exterior. The design's mitigation, a cone around the user's real camera, is not implemented.
+- **Translucent surfaces.** The example car's radiator sits behind a translucent cover. The capture's depth is the radiator's and its colour is the blend, so the cloud shows the fins and looks speckled where the server shows a smooth tinted panel.
+- **Capacity in close-ups.** Each focus capture is orthographic at one pixel size, so in a deep perspective view it oversamples the far part of its window, and successive captures at different depths refine each other's samples. A 4× close-up of the example scene fills a 2 M cloud and evicts; a 4 M cloud holds it.
+- **Scoring resolution.** The planner scores at 128 pixels wide and so cannot see gaps narrower than a few display pixels.
 - The quantisation box comes from the visible bounds at start-up. If the scene grows past it, the cloud is emptied.
