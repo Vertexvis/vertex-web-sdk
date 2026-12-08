@@ -55,6 +55,7 @@ precise measurement to work.
 
 <!-- Auto Generated Below -->
 
+
 ## Properties
 
 | Property                | Attribute    | Description                                                                                                                      | Type                                       | Default                           |
@@ -66,6 +67,7 @@ precise measurement to work.
 | `measurementOverlays`   | --           | The manager that is responsible for measurement overlays to present by this component.                                           | `MeasurementOverlayManager`                | `new MeasurementOverlayManager()` |
 | `viewer`                | --           | The viewer that this component is bound to. This is automatically assigned if added to the light-dom of a parent viewer element. | `HTMLVertexViewerElement \| undefined`     | `undefined`                       |
 
+
 ## Dependencies
 
 ### Depends on
@@ -73,7 +75,6 @@ precise measurement to work.
 - [vertex-viewer-measurement-overlays](../viewer-measurement-overlays)
 
 ### Graph
-
 ```mermaid
 graph TD;
   vertex-viewer-measurement-precise --> vertex-viewer-measurement-overlays
@@ -81,6 +82,6 @@ graph TD;
   style vertex-viewer-measurement-precise fill:#f9f,stroke:#333,stroke-width:4px
 ```
 
----
+----------------------------------------------
 
-_Built with [StencilJS](https://stenciljs.com/)_
+*Built with [StencilJS](https://stenciljs.com/)*

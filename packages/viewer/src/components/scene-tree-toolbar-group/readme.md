@@ -5,6 +5,7 @@ layout children. Spacing is added between each child.
 
 <!-- Auto Generated Below -->
 
+
 ## Slots
 
 | Slot                          | Description      |
@@ -12,12 +13,14 @@ layout children. Spacing is added between each child.
 |                               | The default slot |
 | `"The content of the group."` |                  |
 
+
 ## CSS Custom Properties
 
 | Name                       | Description                                                   |
 | -------------------------- | ------------------------------------------------------------- |
 | `--scene-tree-toolbar-gap` | A CSS length that specifies the horizontal gap between slots. |
 
----
 
-_Built with [StencilJS](https://stenciljs.com/)_
+----------------------------------------------
+
+*Built with [StencilJS](https://stenciljs.com/)*

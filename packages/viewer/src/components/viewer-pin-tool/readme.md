@@ -175,6 +175,7 @@ storage mechanism, then rehydrate them.
 
 <!-- Auto Generated Below -->
 
+
 ## Properties
 
 | Property        | Attribute       | Description                                                                                                                                                                                                                 | Type                                   | Default          |
@@ -184,8 +185,9 @@ storage mechanism, then rehydrate them.
 | `pinController` | --              | The controller that is responsible for drawing pins and updating the model                                                                                                                                                  | `PinController \| undefined`           | `undefined`      |
 | `pinModel`      | --              | The model that contains the entities and outcomes from performing pin annotations                                                                                                                                           | `PinModel`                             | `new PinModel()` |
 | `primaryColor`  | `primary-color` | The primary color for new pins. Setting this will override the primary template color, and will be used for any new pins created with this `vertex-viewer-pin-tool`. This styling applies to pin anchors, and borders, etc. | `Color \| string \| undefined`         | `undefined`      |
-| `tool`          | `tool`          | The type of pin. This property will automatically be set.                                                                                                                                                                   | `"pin-icon" \| "pin-text"`             | `'pin-icon'`     |
+| `tool`          | `tool`          | The type of pin.  This property will automatically be set.                                                                                                                                                                  | `"pin-icon" \| "pin-text"`             | `'pin-icon'`     |
 | `viewer`        | --              | The viewer that this component is bound to. This is automatically assigned if added to the light-dom of a parent viewer element.                                                                                            | `HTMLVertexViewerElement \| undefined` | `undefined`      |
+
 
 ## CSS Custom Properties
 
@@ -193,6 +195,7 @@ storage mechanism, then rehydrate them.
 | ------------------------------------------ | ---------------------------------------------------------------------------- |
 | `--viewer-pin-tool-initial-label-offset-x` | The number of pixels to offset the label in the x direction. Defaults to 20. |
 | `--viewer-pin-tool-initial-label-offset-y` | The number of pixels to offset the label in the y direction. Defaults to 20. |
+
 
 ## Dependencies
 
@@ -202,7 +205,6 @@ storage mechanism, then rehydrate them.
 - [vertex-viewer-pin-group](../viewer-pin-group)
 
 ### Graph
-
 ```mermaid
 graph TD;
   vertex-viewer-pin-tool --> vertex-viewer-dom-renderer
@@ -214,6 +216,6 @@ graph TD;
   style vertex-viewer-pin-tool fill:#f9f,stroke:#333,stroke-width:4px
 ```
 
----
+----------------------------------------------
 
-_Built with [StencilJS](https://stenciljs.com/)_
+*Built with [StencilJS](https://stenciljs.com/)*

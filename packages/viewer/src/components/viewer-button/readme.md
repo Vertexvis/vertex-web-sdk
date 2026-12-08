@@ -38,11 +38,13 @@ to assistive technology.
 
 <!-- Auto Generated Below -->
 
+
 ## Properties
 
 | Property    | Attribute    | Description                                                                                                                                | Type             | Default |
 | ----------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------- |
 | `ariaLabel` | `aria-label` | Accessible name applied to the internal native button. Use this for icon-only buttons or when the slotted content does not provide a name. | `null \| string` | `null`  |
+
 
 ## Slots
 
@@ -50,20 +52,20 @@ to assistive technology.
 | ---- | ---------------- |
 |      | The default slot |
 
+
 ## Dependencies
 
 ### Used by
 
-- [vertex-viewer-default-toolbar](../viewer-default-toolbar)
+ - [vertex-viewer-default-toolbar](../viewer-default-toolbar)
 
 ### Graph
-
 ```mermaid
 graph TD;
   vertex-viewer-default-toolbar --> vertex-viewer-button
   style vertex-viewer-button fill:#f9f,stroke:#333,stroke-width:4px
 ```
 
----
+----------------------------------------------
 
-_Built with [StencilJS](https://stenciljs.com/)_
+*Built with [StencilJS](https://stenciljs.com/)*
