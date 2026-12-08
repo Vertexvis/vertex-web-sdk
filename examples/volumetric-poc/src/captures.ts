@@ -1,0 +1,402 @@
+import type {
+  ReceivedFrame,
+  ReceivedOrthographicCamera,
+} from '@vertexvis/viewer';
+
+import { boundsKey, type Box3, sphereOf, v3, type Vec3 } from './math';
+
+export type CaptureKind = 'overview' | 'focus';
+
+export interface CaptureRequest {
+  kind: CaptureKind;
+  /** Unit view direction. */
+  dir: Vec3;
+  up: Vec3;
+  /** A point the capture should be centred on. */
+  target: Vec3;
+  /** World height of the capture's view. */
+  fovHeight: number;
+  /** Fuse every `stride`-th pixel in each direction. */
+  stride: number;
+}
+
+/**
+ * An orthographic colour and depth image with everything needed to turn its
+ * pixels into world points: pixel (i, j) of the cropped image lies on the ray
+ * `origin + right * x * halfW + up * y * halfH + dir * t`, where x and y are
+ * the pixel's position in the full frame in [-1, 1] and t = depth * range.
+ */
+export interface Capture {
+  id: string;
+  request: CaptureRequest;
+  image: ImageBitmap;
+  depth: Uint16Array;
+  /** Size of the cropped image (and of the depth image). */
+  width: number;
+  height: number;
+  frameWidth: number;
+  frameHeight: number;
+  rect: { x: number; y: number; width: number; height: number };
+  origin: Vec3;
+  right: Vec3;
+  up: Vec3;
+  dir: Vec3;
+  halfW: number;
+  halfH: number;
+  range: number;
+  bounds: Box3;
+  contentKey: string;
+  sentAt: number;
+  receivedAt: number;
+  colorBytes: number;
+  depthBytes: number;
+  sequence: number;
+  /** Share of the cropped image's pixels that have geometry. */
+  coverage: number;
+}
+
+export interface ReferenceImage {
+  image: ImageBitmap;
+  frameWidth: number;
+  frameHeight: number;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+export type CaptureFailure =
+  | 'timeout'
+  | 'superseded'
+  | 'no-depth'
+  | 'partial'
+  | 'not-orthographic'
+  | 'no-stream';
+
+export interface FrameLogEntry {
+  t: number;
+  sequence: number;
+  match: 'capture' | 'reference' | 'refinement' | 'other';
+  partial: boolean;
+  ownsDepth: boolean;
+  camera: 'orthographic' | 'perspective';
+  frame: string;
+  rect: string;
+  image: string;
+}
+
+interface Pending {
+  id: string;
+  /** Set once the first frame arrives when waiting for the final one. */
+  refinementId?: string;
+  request: CaptureRequest;
+  sentAt: number;
+  resolve: (result: Capture | CaptureFailure) => void;
+  timer: number;
+}
+
+export function sceneContentKey(frame: ReceivedFrame): string {
+  return JSON.stringify({
+    bounds: boundsKey(frame.scene.boundingBox),
+    crossSection: frame.scene.crossSection,
+    summary: frame.scene.sceneViewSummary,
+    modelView: frame.scene.modelViewId,
+  });
+}
+
+/**
+ * Sends orthographic capture cameras through the viewer's stream and pairs
+ * each with the frame that answers it, by frame correlation ID.
+ */
+export class CaptureClient {
+  public onUnsolicited?: (frame: ReceivedFrame) => void;
+  public timeoutMs = 4000;
+  public sent = 0;
+  public received = 0;
+  public failed = 0;
+  public bytes = 0;
+  public refinementFrames = 0;
+  public unsolicitedFrames = 0;
+  public lastLatencyMs = 0;
+  /** Wait for the final (temporally refined) frame instead of the first. */
+  public waitForFinal = false;
+  public readonly frameLog: FrameLogEntry[] = [];
+
+  private pending?: Pending;
+  private reference?: {
+    id: string;
+    resolve: (result: ReferenceImage | CaptureFailure) => void;
+    timer: number;
+  };
+  private readonly refinementIds = new Set<string>();
+  private lastDepthBytes?: Uint8Array;
+
+  public constructor(private readonly viewer: HTMLVertexViewerElement) {}
+
+  public get busy(): boolean {
+    return this.pending != null || this.reference != null;
+  }
+
+  public request(
+    request: CaptureRequest,
+    bounds: Box3,
+  ): Promise<Capture | CaptureFailure> {
+    const stream = this.viewer.stream;
+    if (stream == null) return Promise.resolve('no-stream');
+    this.pending?.resolve('superseded');
+
+    // The SDK derives an orthographic frame's near and far planes from the
+    // bounding sphere around a look-at on the plane through the sphere's
+    // centre. Sending the look-at already on that plane keeps the server's
+    // depth range and the frame's camera in agreement.
+    const sphere = sphereOf(bounds);
+    const dir = v3.normalize(request.dir);
+    const lookAt = v3.add(
+      request.target,
+      v3.scale(dir, v3.dot(v3.sub(sphere.center, request.target), dir)),
+    );
+    const id = crypto.randomUUID();
+
+    return new Promise((resolve) => {
+      const pending: Pending = {
+        id,
+        request,
+        sentAt: performance.now(),
+        resolve: (result) => {
+          window.clearTimeout(pending.timer);
+          if (this.pending === pending) this.pending = undefined;
+          if (typeof result === 'string') this.failed++;
+          resolve(result);
+        },
+        timer: window.setTimeout(
+          () => pending.resolve('timeout'),
+          this.timeoutMs,
+        ),
+      };
+      this.pending = pending;
+      this.sent++;
+      stream
+        .replaceCamera({
+          camera: {
+            orthographic: {
+              viewVector: v3.scale(dir, sphere.radius),
+              lookAt,
+              up: request.up,
+              fovHeight: request.fovHeight,
+            },
+          },
+          frameCorrelationId: { value: id },
+        })
+        .catch(() => undefined);
+    });
+  }
+
+  /** A perspective frame of `camera`, as the server would draw it today. */
+  public requestReference(camera: {
+    position: Vec3;
+    lookAt: Vec3;
+    up: Vec3;
+    fovY: number;
+  }): Promise<ReferenceImage | CaptureFailure> {
+    const stream = this.viewer.stream;
+    if (stream == null) return Promise.resolve('no-stream');
+    this.reference?.resolve('superseded');
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const reference = {
+        id,
+        resolve: (result: ReferenceImage | CaptureFailure) => {
+          window.clearTimeout(reference.timer);
+          if (this.reference === reference) this.reference = undefined;
+          resolve(result);
+        },
+        timer: window.setTimeout(
+          () => reference.resolve('timeout'),
+          this.timeoutMs,
+        ),
+      };
+      this.reference = reference;
+      const { position, lookAt, up } = camera;
+      stream
+        .replaceCamera({
+          camera: {
+            perspective: { position, lookAt, up, fovY: { value: camera.fovY } },
+            position,
+            lookAt,
+            up,
+          },
+          frameCorrelationId: { value: id },
+        })
+        .catch(() => undefined);
+    });
+  }
+
+  public ingest(frame: ReceivedFrame): void {
+    const depthBytes = frame.depthBufferBytes;
+    // The SDK hands a frame that came without depth the previous frame's
+    // depth bytes, so a depth image belongs to a frame only if it is new.
+    const ownsDepth = depthBytes != null && depthBytes !== this.lastDepthBytes;
+    if (depthBytes != null) this.lastDepthBytes = depthBytes;
+
+    const pending = this.pending;
+    const reference = this.reference;
+    const isCapture =
+      pending != null &&
+      (frame.correlationIds.includes(pending.id) ||
+        (pending.refinementId != null &&
+          frame.temporalRefinementCorrelationId === pending.refinementId));
+    const isReference =
+      reference != null && frame.correlationIds.includes(reference.id);
+    this.log(
+      frame,
+      isCapture
+        ? 'capture'
+        : isReference
+          ? 'reference'
+          : this.refinementIds.has(frame.temporalRefinementCorrelationId)
+            ? 'refinement'
+            : 'other',
+      ownsDepth,
+    );
+
+    if (isReference && reference != null) {
+      if (frame.temporalRefinementCorrelationId !== '') {
+        this.refinementIds.add(frame.temporalRefinementCorrelationId);
+      }
+      this.reference = undefined;
+      const attr = frame.image.imageAttr;
+      void createImageBitmap(
+        new Blob([frame.image.imageBytes as BlobPart], { type: 'image/jpeg' }),
+      ).then(
+        (image) =>
+          reference.resolve({
+            image,
+            frameWidth: attr.frameDimensions.width,
+            frameHeight: attr.frameDimensions.height,
+            rect: { ...attr.imageRect },
+          }),
+        () => reference.resolve('no-depth'),
+      );
+      return;
+    }
+
+    if (isCapture && pending != null) {
+      if (frame.temporalRefinementCorrelationId !== '') {
+        this.refinementIds.add(frame.temporalRefinementCorrelationId);
+      }
+      if (this.waitForFinal && frame.partialFrame) {
+        if (frame.temporalRefinementCorrelationId !== '') {
+          pending.refinementId = frame.temporalRefinementCorrelationId;
+        } else {
+          pending.resolve('partial');
+        }
+        return;
+      }
+      if (!frame.scene.camera.isOrthographic()) {
+        pending.resolve('not-orthographic');
+      } else if (!ownsDepth) {
+        pending.resolve('no-depth');
+      } else {
+        this.pending = undefined;
+        void this.decode(frame, pending).then(
+          (capture) => pending.resolve(capture),
+          () => pending.resolve('no-depth'),
+        );
+      }
+      return;
+    }
+
+    if (this.refinementIds.has(frame.temporalRefinementCorrelationId)) {
+      this.refinementFrames++;
+      return;
+    }
+    this.unsolicitedFrames++;
+    this.onUnsolicited?.(frame);
+  }
+
+  private log(
+    frame: ReceivedFrame,
+    match: FrameLogEntry['match'],
+    ownsDepth: boolean,
+  ): void {
+    const attr = frame.image.imageAttr;
+    this.frameLog.push({
+      t: performance.now(),
+      sequence: frame.sequenceNumber,
+      match,
+      partial: frame.partialFrame,
+      ownsDepth,
+      camera: frame.scene.camera.isOrthographic()
+        ? 'orthographic'
+        : 'perspective',
+      frame: `${attr.frameDimensions.width}x${attr.frameDimensions.height}`,
+      rect: `${attr.imageRect.x},${attr.imageRect.y} ${attr.imageRect.width}x${attr.imageRect.height}`,
+      image: `scale ${attr.imageScale}`,
+    });
+    if (this.frameLog.length > 60) this.frameLog.shift();
+  }
+
+  private async decode(
+    frame: ReceivedFrame,
+    pending: Pending,
+  ): Promise<Capture> {
+    const camera = frame.scene.camera as ReceivedOrthographicCamera;
+    const attr = frame.image.imageAttr;
+    const [image, depthBuffer] = await Promise.all([
+      createImageBitmap(
+        new Blob([frame.image.imageBytes as BlobPart], { type: 'image/jpeg' }),
+      ),
+      frame.depthBuffer(),
+    ]);
+    if (depthBuffer == null) throw new Error('No depth');
+    const rect = {
+      x: attr.imageRect.x,
+      y: attr.imageRect.y,
+      width: attr.imageRect.width,
+      height: attr.imageRect.height,
+    };
+    const depth = depthBuffer.pixels;
+    if (depth.length !== rect.width * rect.height) {
+      throw new Error('Depth image does not match the image rectangle');
+    }
+
+    const dir = v3.normalize(camera.direction);
+    const right = v3.normalize(v3.cross(dir, camera.up));
+    const up = v3.cross(right, dir);
+    let covered = 0;
+    for (let i = 0; i < depth.length; i++) {
+      if (depth[i] !== 0xffff) covered++;
+    }
+
+    const receivedAt = performance.now();
+    this.received++;
+    this.lastLatencyMs = receivedAt - pending.sentAt;
+    const colorBytes = frame.image.imageBytes.byteLength;
+    const depthBytes = frame.depthBufferBytes?.byteLength ?? 0;
+    this.bytes += colorBytes + depthBytes;
+
+    return {
+      id: pending.id,
+      request: pending.request,
+      image,
+      depth,
+      width: rect.width,
+      height: rect.height,
+      frameWidth: attr.frameDimensions.width,
+      frameHeight: attr.frameDimensions.height,
+      rect,
+      origin: v3.add(camera.lookAt, v3.scale(dir, camera.near)),
+      right,
+      up,
+      dir,
+      halfW: camera.right,
+      halfH: camera.top,
+      range: camera.far - camera.near,
+      bounds: frame.scene.boundingBox,
+      contentKey: sceneContentKey(frame),
+      sentAt: pending.sentAt,
+      receivedAt,
+      colorBytes,
+      depthBytes,
+      sequence: frame.sequenceNumber,
+      coverage: covered / Math.max(depth.length, 1),
+    };
+  }
+}

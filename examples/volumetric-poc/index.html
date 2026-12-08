@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" xml:lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Volumetric surfel client proof of concept</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./src/main.ts"></script>
+  </head>
+  <body>
+    <header id="toolbar">
+      <div class="group" role="group" aria-label="View">
+        <span class="group-label">View</span>
+        <button data-mode="0" class="active">Colour</button>
+        <button data-mode="1">Normals</button>
+        <button data-mode="2">Detail</button>
+        <button data-mode="3">Covered</button>
+      </div>
+
+      <div class="group">
+        <label class="group-label" for="rate">Captures/s</label>
+        <select id="rate">
+          <option value="4">4</option>
+          <option value="2">2</option>
+          <option value="1">1</option>
+          <option value="0">Paused</option>
+        </select>
+        <label><input type="checkbox" id="lit" /> Server lighting</label>
+      </div>
+
+      <div class="group">
+        <label class="group-label" for="motion">Motion</label>
+        <select id="motion">
+          <option value="off">Pointer</option>
+          <option value="orbit:20">Orbit 20°/s</option>
+          <option value="orbit:45">Orbit 45°/s</option>
+          <option value="orbit:90">Orbit 90°/s</option>
+          <option value="swing:45">Swing ±25° at 45°/s</option>
+        </select>
+        <button id="fit">Fit</button>
+        <button id="flush">Flush</button>
+      </div>
+
+      <div class="group">
+        <span class="group-label">Inset</span>
+        <label
+          ><input type="checkbox" id="show-capture" checked /> Last
+          capture</label
+        >
+        <label
+          ><input type="checkbox" id="reference" /> Server view at rest</label
+        >
+      </div>
+
+      <div class="group">
+        <label class="group-label" for="capture">Capture</label>
+        <select id="capture">
+          <option value="0">Auto</option>
+          <option value="512">512²</option>
+          <option value="768">768²</option>
+          <option value="1024">1024²</option>
+          <option value="1440">1440²</option>
+        </select>
+        <label class="group-label" for="capacity">Surfels</label>
+        <select id="capacity">
+          <option value="0">Auto</option>
+          <option value="250000">250 k</option>
+          <option value="1000000">1 M</option>
+          <option value="2000000">2 M</option>
+          <option value="4000000">4 M</option>
+          <option value="8000000">8 M</option>
+        </select>
+      </div>
+    </header>
+
+    <main id="stage">
+      <vertex-viewer
+        id="viewer"
+        depth-buffers="all"
+        camera-controls="false"
+        keyboard-controls="false"
+      ></vertex-viewer>
+      <canvas id="cloud"></canvas>
+      <aside id="inset-pane">
+        <canvas id="inset"></canvas>
+        <div id="inset-label">Last capture</div>
+      </aside>
+      <aside id="hud" aria-live="off"></aside>
+      <div id="message" hidden></div>
+    </main>
+  </body>
+</html>

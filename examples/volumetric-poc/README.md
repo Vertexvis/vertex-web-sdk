@@ -1,0 +1,122 @@
+# Volumetric surfel client (proof of concept)
+
+The server keeps rendering images, as it does today, but the client asks for orthographic colour and linear-depth captures of its own choosing, at most about four a second. It fuses them into a cloud of surfels (small oriented discs) on the GPU and draws that cloud from the user's own perspective camera on every display frame. Camera movement never waits for the server: the server only adds detail and fills gaps.
+
+This is stage 1 of the design in `volumetric-surfel-cache.md` and `volumetric-client-overview.md` (not in this repository). No polygon data reaches the client, the server is unchanged, and the example uses only the viewer's public API, so nothing under `packages/` changes.
+
+## Prerequisites
+
+- **Node** 22.13 or newer (`.nvmrc` pins 22.22.2) and Yarn 4 through Corepack.
+- **A browser with WebGPU.** Only Chrome has been tested. Without WebGPU the page says so; there is no fallback.
+- **A GPU is strongly recommended.** On a machine without one, Chrome can run WebGPU on its SwiftShader software rasteriser if started with the flags below. The page then uses a smaller cloud (400 k surfels), 768² captures and a half-resolution view, and its frame rate says nothing about a real GPU. The page must come from `http://127.0.0.1` or `localhost`: WebGPU is only offered to secure contexts.
+
+  ```sh
+  google-chrome --enable-unsafe-webgpu --ignore-gpu-blocklist \
+    --enable-unsafe-swiftshader --use-angle=swiftshader \
+    --enable-features=Vulkan --use-vulkan=swiftshader
+  ```
+
+- **A Vertex stream key** for the scene to open, and the environment it belongs to.
+
+## Install, build and run
+
+Run from the repository root. The example imports the locally built viewer package.
+
+```sh
+yarn install
+yarn lerna run build --scope @vertexvis/viewer --include-dependencies
+node examples/volumetric-poc/start.mjs --stream-key <key> --env platprod
+```
+
+Then open <http://127.0.0.1:8088/examples/volumetric-poc/>.
+
+`start.mjs` takes the same options as the reprojection example's (`--stream-key` or `VERTEX_STREAM_KEY`, `--env`, `--api-host`, `--rendering-host`, `--port`, `--host`). It serves the repository through Vite and hands the key to the page from memory, so the key is not written to any file and is not part of the page URL. Anyone who can reach the port can read the key, so keep the default host unless you mean to share it. Note that the viewer itself logs the stream URL, which contains the key, to the browser console.
+
+## What happens
+
+1. The stream is opened with an orthographic camera. The first frame gives the scene's bounding box, which fixes the cloud's quantisation box (the box plus a 10% margin) and frames the user's camera.
+2. Six **overview captures** along the axes, each fitted to the bounding sphere and fused at every second pixel, give a coarse layer of the whole exterior.
+3. After that, every capture slot (at most `Captures/s` a second, one capture in flight) draws the cloud from the user's camera at 128 pixels wide and reads back, per pixel, whether a surfel covers it and how its size compares with a display pixel. Empty pixels walled in by surfels count as **holes**; surfels more than 1.6 times too large count as **coarse**. While the camera moves, this is done for where the camera is predicted to be when the capture arrives (measured latency plus half a slot).
+4. If the view needs more than 1%, a **focus capture** is aimed at the capture-sized window of the view with the most need, sized so a capture pixel matches a display pixel at that depth. Windows already tried for this view are skipped, so gaps that are really empty space (holes through parts) do not cause a loop. Otherwise the planner reports `converged` and the server is left alone.
+
+Each capture is fused in four GPU passes:
+
+- **Index map.** The cloud is drawn from the capture's camera, writing each pixel's surfel slot.
+- **Associate.** One thread per capture sample unprojects it to a world point, estimates a normal from its neighbours, and looks for a surfel within one pixel and a small depth tolerance. A match that is the same size or finer is confirmed. A sample about 1.7 times finer or more than the surfel it lands on is inserted as a new surfel, and the old one is flagged _covered_: it stays as backing and is drawn pushed back by its radius. With no match the sample is inserted.
+- **Settle.** Free-list and draw-count bookkeeping.
+- **Carve.** Every surfel that projects into the capture where it shows background, or clearly in front of the observed surface, loses confidence and is removed when it runs out.
+
+When the cloud is full, covered surfels are evicted first, then those not confirmed by the most recent captures.
+
+### Surfel record
+
+24 bytes per surfel in five storage buffers: position as three 21-bit fixed-point values packed into two 32-bit words, an octahedral normal (2 × 16 bit), RGBA8 colour, radius and confidence as two 16-bit floats, and 32 bits of flags (last capture seen, alive, covered, normal reliable). 2 M surfels take 46 MiB.
+
+### Unprojection
+
+For an orthographic frame, pixel (i, j) of the cropped image lies at frame position `rect.xy + (i, j)` and on the ray
+
+```
+origin + right * x * halfW + up * y * halfH + dir * (depth / 65535) * range
+```
+
+where `x` and `y` are that position in [-1, 1], `origin = lookAt + dir * near` (the SDK's `camera.position`), `range = far - near`, and `halfW`, `halfH` are the camera's `right` and `top`. The SDK computes `near` and `far` as ±r of the bounding sphere about a look-at moved onto the plane through the sphere's centre, so capture cameras are sent with the look-at already on that plane. The HUD's `Unprojection` row checks this on every capture: the share of sampled points that land inside the scene bounds, and how much of the bounds they span.
+
+## Controls
+
+Drag to orbit, drag with Shift or the right button to pan, and use the wheel to dolly.
+
+| Control             | What it does                                                                                                                                                                                                                                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **View**            | `Colour` is the normal view. `Normals` shows estimated normals. `Detail` colours each surfel by its size against a display pixel: green matched, yellow about 3.5 times too large, red 8 times or more. `Covered` highlights coarse surfels kept behind finer ones.                                                 |
+| **Captures/s**      | Most captures a second. `Paused` stops asking.                                                                                                                                                                                                                                                                      |
+| **Server lighting** | Off (default): captures are unlit (the `no_default_lights` stream attribute) and the client shades them with its own normals and a headlight; there is no specular. On: captures carry the server's lighting, baked from each capture's direction. Changing it empties the cloud.                                   |
+| **Motion**          | `Pointer` leaves the camera to you. The other entries move it at a fixed speed for repeatable runs.                                                                                                                                                                                                                 |
+| **Fit**             | Frames the whole scene from the current direction.                                                                                                                                                                                                                                                                  |
+| **Flush**           | Empties the cloud and starts again with overview captures.                                                                                                                                                                                                                                                          |
+| **Inset**           | `Last capture` shows the latest capture. `Server view at rest` asks the server for a normal perspective frame of your camera whenever the planner has converged and the camera is still, and shows it instead, for comparison. The viewer is square, so the reference is framed by the vertical field of view only. |
+| **Capture**         | Size of the (square) viewer and so of every capture. Reloads the page.                                                                                                                                                                                                                                              |
+| **Surfels**         | Cloud capacity. Reloads the page.                                                                                                                                                                                                                                                                                   |
+
+URL parameters: `capture`, `capacity` (as above), `rate`, `lit=1` (server lighting), `final=1` (fuse the final, temporally refined frame of each capture instead of the first, at the cost of latency), `texel=0.5` (treat depth samples as texel centres instead of corners).
+
+## Readout
+
+| Row              | Meaning                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Display**      | Frames drawn per second, the drawing resolution and GPU time per frame. A frame is skipped while the previous one is still on the GPU. |
+| **Surfels**      | Live surfels against capacity, and the memory they use.                                                                                |
+| **Covered**      | Coarse surfels kept behind finer ones.                                                                                                 |
+| **Slots**        | Highest slot used, free slots, and samples dropped because the cloud was full.                                                         |
+| **Fusion**       | Surfels inserted, confirmed and carved in the last half second.                                                                        |
+| **Captures**     | Captures received, failed and sent, and the rate over the last 5 s.                                                                    |
+| **Bandwidth**    | Capture bytes (JPEG colour plus PNG depth) over the last 5 s.                                                                          |
+| **Latency**      | Time from sending a capture camera to having its frame decoded.                                                                        |
+| **Other frames** | Temporal refinement frames that follow each capture, and frames nobody asked for.                                                      |
+| **Unprojection** | See [Unprojection](#unprojection).                                                                                                     |
+| **Planner**      | What the planner did last and why.                                                                                                     |
+| **Need**         | Holes and coarse pixels in the latest scoring render.                                                                                  |
+
+`window.poc` exposes the state, capture records (`poc.records`), the per-frame log (`poc.frameLog`), `poc.flush()`, `poc.setMotion()`, `poc.setMode()`, `poc.setCamera()` and `poc.bench(frames)` for scripted runs.
+
+## Measured so far
+
+On the public example scene (platprod), in headless Chrome 157 on SwiftShader WebGPU with no GPU, 768² captures and a 400 k cloud:
+
+- **Unprojection:** 100% of sampled points inside the bounds on every capture, spanning 0.65 to 0.99 of each axis, so the ray formula above holds.
+- **Captures:** about 210 ms from sending a camera to a decoded capture. 60 to 200 KiB per capture. Depth comes only with the first frame of each capture; the two refinement frames that follow carry none, and the first frame is marked partial.
+- **Start-up:** six overviews and eight to nine focus captures reach `converged` with about 300 k surfels and 2.5% of the view still flagged, which is mostly empty space through the frame.
+- **Orbit at 45°/s:** 1.4 captures a second (on SwiftShader the scoring readback waits behind 200 ms display frames). The predicted view's need stays between 1.6% and 4.8%, and the cloud filled to its 400 k capacity and evicted.
+- **Display:** about 150 to 230 ms per frame at 700 × 365 for 300 k surfels. This is CPU rasterisation, so it says nothing about a GPU. Drawing one non-instanced triangle list instead of one instance per surfel cut it from 3.8 s.
+
+Not measured yet: frame time, capture rate and fusion cost on real GPUs; image quality against the server's perspective frame (there is only the visual inset, no pixel metric); interiors; scene changes beyond the flush-on-change rule.
+
+## Known gaps
+
+- **Scene changes** follow the rule _drag means static, still means it may change_: a frame nobody asked for that arrives at rest with different scene content (bounds, cross-section, scene view summary or model view) empties the cloud. There is no partial invalidation yet.
+- **Interiors** are not handled. Orthographic captures see the outside of the bounding sphere.
+- **Specular** highlights are lost with unlit captures, by design.
+- **Ground surface in orthographic frames.** On the example scene, orthographic captures contain a light grey surface below the car, with depth, that the perspective frame does not show. It becomes surfels.
+- **16-bit depth** gives a step of 2r / 65535 at every zoom. Close-up captures would need 24- or 32-bit depth.
+- **Exposure:** captures can be taken from any direction around the exterior. The design's mitigation, a cone around the user's real camera, is not implemented.
+- The quantisation box comes from the visible bounds at start-up. If the scene grows past it, the cloud is emptied.
