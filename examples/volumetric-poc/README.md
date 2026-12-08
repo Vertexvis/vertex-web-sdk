@@ -16,7 +16,7 @@ This is stage 1 of the design in `volumetric-surfel-cache.md` and `volumetric-cl
     --enable-features=Vulkan --use-vulkan=swiftshader
   ```
 
-- **A Vertex stream key** for the scene to open, and the environment it belongs to.
+- **A Vertex stream key** for the scene to open, and the environment it belongs to. Without one, the example opens the public example scene that the other examples use.
 
 ## Install, build and run
 
@@ -25,12 +25,14 @@ Run from the repository root. The example imports the locally built viewer packa
 ```sh
 yarn install
 yarn lerna run build --scope @vertexvis/viewer --include-dependencies
-node examples/volumetric-poc/start.mjs --stream-key <key> --env platprod
+node examples/volumetric-poc/start.mjs
 ```
+
+That opens the public example scene. For another scene, pass `--stream-key <key>` and the scene's `--env`.
 
 Then open <http://127.0.0.1:8088/examples/volumetric-poc/>.
 
-`start.mjs` takes the same options as the reprojection example's (`--stream-key` or `VERTEX_STREAM_KEY`, `--env`, `--api-host`, `--rendering-host`, `--port`, `--host`). It serves the repository through Vite and hands the key to the page from memory, so the key is not written to any file and is not part of the page URL. Anyone who can reach the port can read the key, so keep the default host unless you mean to share it. Note that the viewer itself logs the stream URL, which contains the key, to the browser console.
+`start.mjs` takes `--stream-key` (or the `VERTEX_STREAM_KEY` environment variable), `--env`, `--api-host`, `--rendering-host`, `--port` and `--host`; `--help` lists them. With no key it uses `DEFAULT_STREAM_KEY` and `DEFAULT_ENV` from `examples/helpers.js`. With a key, `--env` defaults to `platdev`. It serves the repository through Vite and hands the key to the page from memory, so the key is not written to any file and is not part of the page URL. Anyone who can reach the port can read the key, so keep the default host unless you mean to share it. Note that the viewer itself logs the stream URL, which contains the key, to the browser console.
 
 ## What happens
 

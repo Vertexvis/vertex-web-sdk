@@ -2,10 +2,11 @@
 /**
  * Serves the repository through Vite, as `yarn examples:start` does, and hands
  * the stream key to the page from memory, so the key never has to be written
- * to a file. Run from anywhere:
+ * to a file. Without a key it opens the public example scene. Run from anywhere:
  *
- *   node examples/volumetric-poc/start.mjs --stream-key <key>
+ *   node examples/volumetric-poc/start.mjs [--stream-key <key>]
  */
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -16,11 +17,13 @@ const ENVIRONMENTS = ['platdev', 'platstaging', 'platprod'];
 const PAGE_PATH = '/examples/volumetric-poc/';
 const CONFIG_PATH = `${PAGE_PATH}runtime-config.json`;
 
-const usage = `Usage: node examples/volumetric-poc/start.mjs --stream-key <key> [options]
+const usage = `Usage: node examples/volumetric-poc/start.mjs [--stream-key <key>] [options]
 
   --stream-key <key>      Stream key of the scene to open.
-                          Falls back to the VERTEX_STREAM_KEY environment variable.
-  --env <name>            ${ENVIRONMENTS.join(', ')}. Default: platdev.
+                          Falls back to the VERTEX_STREAM_KEY environment variable,
+                          then to the public example scene used by the other examples.
+  --env <name>            ${ENVIRONMENTS.join(', ')}. Default: platdev with a key,
+                          the example scene's environment without one.
   --api-host <url>        Override the API host of the environment.
   --rendering-host <url>  Override the rendering host of the environment.
   --port <number>         Port to serve on. Default: 8088.
@@ -37,7 +40,7 @@ try {
   args = parseArgs({
     options: {
       'stream-key': { type: 'string' },
-      env: { type: 'string', default: 'platdev' },
+      env: { type: 'string' },
       'api-host': { type: 'string' },
       'rendering-host': { type: 'string' },
       port: { type: 'string', default: '8088' },
@@ -54,12 +57,37 @@ if (args.help) {
   process.exit(0);
 }
 
-const streamKey = args['stream-key'] ?? process.env.VERTEX_STREAM_KEY;
-if (streamKey == null || streamKey === '') {
-  fail('A stream key is required.');
+const repositoryRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../..',
+);
+
+/**
+ * The public example scene's key and environment, read from the shared
+ * examples helper so the key stays in one place.
+ */
+function exampleScene() {
+  const source = readFileSync(
+    path.join(repositoryRoot, 'examples/helpers.js'),
+    'utf8',
+  );
+  const constant = (name) =>
+    source.match(new RegExp(`const ${name} = ['"]([^'"]+)['"]`))?.[1];
+  const streamKey = constant('DEFAULT_STREAM_KEY');
+  const env = constant('DEFAULT_ENV');
+  if (streamKey == null || env == null) {
+    fail('No stream key given, and examples/helpers.js has no example scene.');
+  }
+  return { streamKey, env };
 }
-if (!ENVIRONMENTS.includes(args.env)) {
-  fail(`Unknown environment "${args.env}".`);
+
+const givenKey = args['stream-key'] ?? process.env.VERTEX_STREAM_KEY;
+const example =
+  givenKey == null || givenKey === '' ? exampleScene() : undefined;
+const streamKey = example?.streamKey ?? givenKey;
+const env = args.env ?? example?.env ?? 'platdev';
+if (!ENVIRONMENTS.includes(env)) {
+  fail(`Unknown environment "${env}".`);
 }
 const port = Number(args.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -74,14 +102,9 @@ const network = {
 };
 const runtimeConfig = JSON.stringify({
   streamKey,
-  env: args.env,
+  env,
   ...(Object.keys(network).length > 0 && { network }),
 });
-
-const repositoryRoot = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../..',
-);
 
 const server = await createServer({
   root: repositoryRoot,
@@ -108,5 +131,7 @@ const server = await createServer({
 await server.listen();
 
 const address = server.resolvedUrls?.local[0] ?? `http://${args.host}:${port}/`;
-console.log(`Volumetric surfel proof of concept (${args.env}):`);
+console.log(
+  `Volumetric surfel proof of concept (${env}${example != null ? ', example scene' : ''}):`,
+);
 console.log(`  ${new URL(PAGE_PATH, address).href}`);
