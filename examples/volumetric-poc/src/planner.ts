@@ -143,8 +143,11 @@ export class CapturePlanner {
     this.triedFor = undefined;
   }
 
-  /** Queues overview captures along the six axis directions. */
-  public queueOverviews(bounds: Box3, worldUp: Vec3, first?: Vec3): void {
+  /**
+   * Queues overview captures along the six axis directions, starting with the
+   * one nearest `viewDir`, the user's viewing direction (look-at minus eye).
+   */
+  public queueOverviews(bounds: Box3, worldUp: Vec3, viewDir?: Vec3): void {
     const sphere = sphereOf(bounds);
     const axes: Vec3[] = [
       { x: 1, y: 0, z: 0 },
@@ -156,8 +159,8 @@ export class CapturePlanner {
     ];
     // Start from the axis nearest the user's view so the first image appears
     // where the user is looking.
-    if (first != null) {
-      axes.sort((a, b) => v3.dot(b, first) - v3.dot(a, first));
+    if (viewDir != null) {
+      axes.sort((a, b) => v3.dot(b, viewDir) - v3.dot(a, viewDir));
     }
     this.bootstrapQueue = axes.map((dir) => ({
       kind: 'overview',

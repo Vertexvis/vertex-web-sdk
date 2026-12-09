@@ -139,7 +139,7 @@ function flush(reason: string): void {
     bounds,
     state.controller.worldUp,
     camera != null
-      ? v3.normalize(v3.sub(camera.position, camera.lookAt))
+      ? v3.normalize(v3.sub(camera.lookAt, camera.position))
       : undefined,
   );
   state.analysis = undefined;
@@ -688,7 +688,7 @@ function begin(frame: ReceivedFrame): void {
   state.planner.queueOverviews(
     frame.scene.boundingBox,
     state.controller.worldUp,
-    v3.scale(dir, -1),
+    dir,
   );
 }
 
