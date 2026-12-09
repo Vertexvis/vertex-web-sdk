@@ -103,7 +103,7 @@ URL parameters: `capture`, `capacity` (as above), `rate`, `lit=1` (server lighti
 
 `scale` sets the drawing resolution against the window (default 1 with a GPU, 0.5 without).
 
-`window.poc` exposes the state, capture records (`poc.records`), the per-frame log (`poc.frameLog`), `poc.flush()`, `poc.setMotion()`, `poc.setMode()`, `poc.setCamera()`, `poc.setBackground([r, g, b])` and `poc.bench(frames)` for scripted runs. A bright background such as `[1, 0, 1]` makes holes obvious. `poc.state.cloud.tuning` changes how the display (not the planner's scoring) draws surfels, for diagnosing coverage: `radiusScale`, `billboard` (camera-facing discs instead of oriented ellipses), `cull` (back-face cosine, default -0.35) and `minPixels` (smallest radius in display pixels).
+`window.poc` exposes the state, capture records (`poc.records`), the per-frame log (`poc.frameLog`), `poc.flush()`, `poc.setMotion()`, `poc.setMode()`, `poc.setCamera()`, `poc.setBackground([r, g, b])` and `poc.bench(frames)` for scripted runs. To share a view, run `copy(poc.state.lastCapture.camera)` in devtools: it copies JSON holding the view the last capture was planned from (`view`) and that capture's orthographic frame (`capture`), and `poc.setCamera(<pasted JSON>)` restores the view. A bright background such as `[1, 0, 1]` makes holes obvious. `poc.state.cloud.tuning` changes how the display (not the planner's scoring) draws surfels, for diagnosing coverage: `radiusScale`, `billboard` (camera-facing discs instead of oriented ellipses), `cull` (back-face cosine, default -0.35) and `minPixels` (smallest radius in display pixels).
 
 ## Measured so far
 

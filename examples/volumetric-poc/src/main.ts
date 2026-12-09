@@ -10,7 +10,7 @@ import {
   sceneContentKey,
 } from './captures';
 import { loadConfig } from './config';
-import { type Box3, sphereOf, v3 } from './math';
+import { type Box3, sphereOf, v3, type Vec3 } from './math';
 import {
   type Analysis,
   analyse,
@@ -60,6 +60,28 @@ interface CaptureRecord {
   span: [number, number, number];
 }
 
+/**
+ * Plain JSON, so `copy(poc.state.lastCapture.camera)` in devtools gives text
+ * that `poc.setCamera()` accepts to reproduce the view.
+ */
+interface CaptureCameras {
+  /** The user's perspective view when the capture was planned. */
+  view: UserCamera;
+  /** The orthographic capture: pixel rays start at `origin`, see `Capture`. */
+  capture: {
+    kind: string;
+    target: Vec3;
+    dir: Vec3;
+    up: Vec3;
+    right: Vec3;
+    origin: Vec3;
+    fovHeight: number;
+    halfW: number;
+    halfH: number;
+    range: number;
+  };
+}
+
 const state = {
   cloud: undefined as SurfelCloud | undefined,
   software: false,
@@ -83,7 +105,7 @@ const state = {
   prevStats: undefined as CloudStats | undefined,
   evictStage: 0,
   records: [] as CaptureRecord[],
-  lastCapture: undefined as Capture | undefined,
+  lastCapture: undefined as (Capture & { camera: CaptureCameras }) | undefined,
   lastFailure: undefined as string | undefined,
   referenceFor: undefined as UserCamera | undefined,
   flushes: 0,
@@ -307,10 +329,10 @@ async function planOnce(): Promise<void> {
     state.lastFailure = result;
     return;
   }
-  ingestCapture(result);
+  ingestCapture(result, camera);
 }
 
-function ingestCapture(capture: Capture): void {
+function ingestCapture(capture: Capture, view: UserCamera): void {
   const { cloud } = state;
   if (cloud == null) return;
   if (state.contentKey != null && capture.contentKey !== state.contentKey) {
@@ -330,7 +352,24 @@ function ingestCapture(capture: Capture): void {
     lit: state.lit,
     texelOffset: state.texelOffset,
   });
-  state.lastCapture = capture;
+  state.lastCapture = {
+    ...capture,
+    camera: {
+      view,
+      capture: {
+        kind: capture.request.kind,
+        target: capture.request.target,
+        dir: capture.dir,
+        up: capture.up,
+        right: capture.right,
+        origin: capture.origin,
+        fovHeight: capture.request.fovHeight,
+        halfW: capture.halfW,
+        halfH: capture.halfH,
+        range: capture.range,
+      },
+    },
+  };
   state.lastFailure = undefined;
   state.records.push({
     t: capture.receivedAt,
@@ -721,7 +760,8 @@ Object.assign(window, {
     setMode: (mode: ViewMode) => {
       state.mode = mode;
     },
-    setCamera: (camera: UserCamera) => state.controller.set(camera),
+    setCamera: (camera: UserCamera | CaptureCameras) =>
+      state.controller.set('view' in camera ? camera.view : camera),
     setBackground: (rgb: [number, number, number]) => {
       BACKGROUND = rgb;
     },
