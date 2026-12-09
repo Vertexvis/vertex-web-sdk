@@ -98,6 +98,18 @@ fn stretchOf(m: u32) -> f32 {
 fn angleOf(m: u32) -> f32 {
   return f32((m >> 19u) & 0xFFu) / 256.0 * PI;
 }
+
+// World axes of a surfel's ellipse: t1 along the major radius, t2 the minor.
+fn discAxes(n: vec3f, m: u32) -> Basis {
+  let basis = tangentBasis(n);
+  let angle = angleOf(m);
+  let c = cos(angle);
+  let s = sin(angle);
+  var axes: Basis;
+  axes.t1 = basis.t1 * c + basis.t2 * s;
+  axes.t2 = basis.t2 * c - basis.t1 * s;
+  return axes;
+}
 `;
 
 const captureCommon = /* wgsl */ `
@@ -158,6 +170,16 @@ fn pixelWorld() -> f32 {
 fn depthQuantum() -> f32 {
   return cap.range / 65535.0;
 }
+
+// Smallest disc radius, so that a surfel much finer than the capture is found.
+fn minDiscRadius() -> f32 {
+  return 0.5 * pixelWorld();
+}
+
+// How far from a surfel's plane a sample of the same surface may lie.
+fn planeTolerance(major: f32) -> f32 {
+  return 0.35 * major + pixelWorld() + 4.0 * depthQuantum();
+}
 `;
 
 const CORNERS = /* wgsl */ `
@@ -171,7 +193,10 @@ const CORNERS = array<vec2f, 6>(
 
 /**
  * Draws the cloud from a capture's camera, writing slot + 1 per pixel, so each
- * capture sample can find the surfel it lands on.
+ * capture sample can find the surfel it lands on. Surfels are drawn as the
+ * display draws them, and only where they lie on the surface the capture saw:
+ * a nearer part's surfels overhang its edge and would otherwise hide the
+ * surfels of the surface behind, which would then be inserted again.
  */
 export const indexMapShader = /* wgsl */ `
 ${common}
@@ -181,10 +206,20 @@ ${CORNERS}
 @group(0) @binding(2) var<storage, read> nrm: array<u32>;
 @group(0) @binding(3) var<storage, read> rc: array<u32>;
 @group(0) @binding(4) var<storage, read> mflags: array<u32>;
+@group(0) @binding(5) var depthTex: texture_2d<u32>;
 
 struct Out {
   @builtin(position) pos: vec4f,
   @location(0) @interpolate(flat) index: u32,
+  @location(1) uv: vec2f,
+  // Depth fraction of this point of the disc.
+  @location(2) depth: f32,
+  @location(3) @interpolate(flat) tolerance: f32,
+}
+
+struct Fragment {
+  @location(0) index: u32,
+  @builtin(frag_depth) order: f32,
 }
 
 @vertex
@@ -196,22 +231,46 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   out.index = 0u;
   let m = mflags[s];
   if ((m & ALIVE) == 0u) { return out; }
-  if ((m & NORMAL_OK) != 0u && dot(decodeNormal(nrm[s]), cap.dir) > 0.2) { return out; }
+  let normalOk = (m & NORMAL_OK) != 0u;
+  let n = decodeNormal(nrm[s]);
+  if (normalOk && dot(n, cap.dir) > 0.2) { return out; }
   let w = decodePos(pos[s], cap.box);
   let radius = unpack2x16float(rc[s]).x;
-  let f = toFrame(w);
-  var z = f.z;
-  if ((m & COVERED) != 0u) { z += radius / cap.range; }
-  let rpx = max(radius * stretchOf(m) / pixelWorld(), 0.75);
-  let q = frameToRaster(f.xy) + CORNERS[vi] * rpx;
-  out.pos = vec4f(q.x / cap.imageSize.x * 2.0 - 1.0, 1.0 - q.y / cap.imageSize.y * 2.0, z, 1.0);
+  var t1 = cap.right;
+  var t2 = cap.up;
+  var radii = vec2f(max(radius * stretchOf(m), minDiscRadius()));
+  var facing = 1.0;
+  if (normalOk) {
+    let axes = discAxes(n, m);
+    t1 = axes.t1;
+    t2 = axes.t2;
+    radii.y = max(radius, minDiscRadius());
+    facing = max(-dot(n, cap.dir), 0.15);
+  }
+  let corner = CORNERS[vi];
+  let f = toFrame(w + t1 * corner.x * radii.x + t2 * corner.y * radii.y);
+  let q = frameToRaster(f.xy);
+  out.pos = vec4f(q.x / cap.imageSize.x * 2.0 - 1.0, 1.0 - q.y / cap.imageSize.y * 2.0, 0.5, 1.0);
   out.index = s + 1u;
+  out.uv = corner;
+  out.depth = f.z;
+  out.tolerance = planeTolerance(radii.x) / facing / cap.range;
   return out;
 }
 
 @fragment
-fn fs(in: Out) -> @location(0) u32 {
-  return in.index;
+fn fs(in: Out) -> Fragment {
+  let e = dot(in.uv, in.uv);
+  if (e > 1.0) { discard; }
+  let d = textureLoad(depthTex, vec2i(in.pos.xy), 0).r;
+  if (d == NO_DEPTH || abs(in.depth - f32(d) / 65535.0) > in.tolerance) { discard; }
+  // Every surfel left lies on the observed surface, so the depth test picks
+  // the one whose centre is nearest the pixel, fine surfels before the coarse
+  // ones they cover. A surfel inserted at a pixel is then found there again.
+  var out: Fragment;
+  out.index = in.index;
+  out.order = 0.5 * e + select(0.0, 0.5, (mflags[in.index - 1u] & COVERED) != 0u);
+  return out;
 }
 `;
 
@@ -293,6 +352,20 @@ fn rimAt(p: vec2i, P: vec3f, k: i32, f: f32) -> bool {
   return !smoothAxis(neighbour(p + vec2i(-k, 0), P), neighbour(p + vec2i(k, 0), P), limit, steep) ||
     !smoothAxis(neighbour(p + vec2i(0, -k), P), neighbour(p + vec2i(0, k), P), limit, steep);
 }
+
+// How far a pixel's colour can be trusted. 0: next to a depth step or the
+// background, where antialiasing blends it with whatever lies beyond; 1: two
+// pixels away, within reach of JPEG ringing; 2: clear of both.
+fn colourLevel(p: vec2i, P: vec3f, f: f32) -> u32 {
+  if (rimAt(p, P, 1, f)) { return 0u; }
+  if (rimAt(p, P, 2, f)) { return 1u; }
+  return 2u;
+}
+
+const RING = array<vec2i, 8>(
+  vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1),
+  vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1), vec2i(-1, -1),
+);
 
 struct Tangent {
   t: vec3f,
@@ -391,14 +464,24 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       let s = idx - 1u;
       let m = mflags[s];
       if ((m & ALIVE) == 0u) { continue; }
-      let ws = decodePos(pos[s], cap.box);
-      let rs = unpack2x16float(rc[s]).x * stretchOf(m);
-      let dz = abs(dot(P - ws, cap.dir));
-      if (dz > max(2.0 * rs, 3.0 * f) + 4.0 * depthQuantum()) { continue; }
-      if (normalOk && (m & NORMAL_OK) != 0u && dot(n, decodeNormal(nrm[s])) < 0.5) { continue; }
+      // The sample belongs to a surfel when it lies inside the surfel's disc.
+      let off = P - decodePos(pos[s], cap.box);
+      let rs = unpack2x16float(rc[s]).x;
+      let major = max(rs * stretchOf(m), minDiscRadius());
+      var inDisc = dot(off, off) / (major * major);
+      if ((m & NORMAL_OK) != 0u) {
+        let ns = decodeNormal(nrm[s]);
+        if (normalOk && dot(n, ns) < 0.5) { continue; }
+        if (abs(dot(off, ns)) > planeTolerance(major)) { continue; }
+        let axes = discAxes(ns, m);
+        let a = dot(off, axes.t1) / major;
+        let b = dot(off, axes.t2) / max(rs, minDiscRadius());
+        inDisc = a * a + b * b;
+      }
+      if (inDisc > 1.0) { continue; }
       // Coarse backing shows between fine surfels in the index map; matching
       // it would insert a duplicate of the fine surfel beside it.
-      let score = dz + select(0.0, 1e20, (m & COVERED) != 0u);
+      let score = inDisc + select(0.0, 1e20, (m & COVERED) != 0u);
       if (score < bestDz) {
         bestDz = score;
         best = s;
@@ -406,8 +489,39 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  let colourPx = vec2i(vec2f(p) * vec2f(textureDimensions(colorTex)) / cap.imageSize);
-  let colour = textureLoad(colorTex, colourPx, 0);
+  // A sample at a rim takes its colour from the most trustworthy pixel of the
+  // same surface within three pixels, so that the background or the part
+  // behind does not bleed into the surfel.
+  var colourAt = p;
+  var level = 2u;
+  if (rim) {
+    level = colourLevel(p, P, f);
+    for (var ring = 1; ring <= 3 && level < 2u; ring++) {
+      for (var i = 0; i < 8; i++) {
+        let q = p + RING[i] * ring;
+        let dq = depthAt(q);
+        if (dq == NO_DEPTH) { continue; }
+        let Q = unproject(vec2u(q), dq);
+        let reach = f * f32(ring);
+        let same = select(
+          abs(dot(Q - P, cap.dir)) < 4.0 * reach + 3.0 * depthQuantum(),
+          abs(dot(Q - P, n)) < planeTolerance(reach),
+          normalOk,
+        );
+        if (!same) { continue; }
+        let lq = colourLevel(q, Q, f);
+        if (lq > level) {
+          level = lq;
+          colourAt = q;
+        }
+      }
+    }
+  }
+  let colourPx = vec2i(vec2f(colourAt) * vec2f(textureDimensions(colorTex)) / cap.imageSize);
+  let colour = textureLoad(colorTex, colourPx, 0).rgb;
+  // Kept in the colour's alpha, so a cleaner sample can replace the colour.
+  let quality = select(select(0.2, 0.6, level == 1u), 1.0, level == 2u)
+    * select(1.0, 0.8, any(colourAt != p));
 
   if (best != NONE) {
     let m = mflags[best];
@@ -432,9 +546,13 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       }
       mflags[best] = flags | (cap.captureId & 0xFFFFu);
       rc[best] = pack2x16float(vec2f(old.x, min(old.y + 0.5 * conf, 1.0)));
-      if (rNew < 1.6 * old.x && (cap.lit != 0u || old.y < conf)) {
-        let blend = select(0.3, 1.0, old.y < conf * 0.5);
-        col[best] = pack4x8unorm(mix(unpack4x8unorm(col[best]), colour, blend));
+      if (rNew < 1.6 * old.x) {
+        let had = unpack4x8unorm(col[best]);
+        if (quality > had.a + 0.15) {
+          col[best] = pack4x8unorm(vec4f(colour, quality));
+        } else if (quality > had.a - 0.15) {
+          col[best] = pack4x8unorm(vec4f(mix(had.rgb, colour, 0.3), max(had.a, quality)));
+        }
       }
       atomicAdd(&ctrl.confirmed, 1u);
       return;
@@ -452,7 +570,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   }
   pos[slot] = encodePos(P, cap.box);
   nrm[slot] = encodeNormal(n);
-  col[slot] = pack4x8unorm(colour);
+  col[slot] = pack4x8unorm(vec4f(colour, quality));
   rc[slot] = pack2x16float(vec2f(rNew, conf));
   mflags[slot] = ALIVE | select(0u, NORMAL_OK, normalOk) | shape | (cap.captureId & 0xFFFFu);
   atomicAdd(&ctrl.inserted, 1u);
@@ -687,7 +805,11 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   }
   let corner = CORNERS[vi];
   var q = w + t1 * corner.x * radii.x + t2 * corner.y * radii.y;
-  if ((m & COVERED) != 0u) { q -= v * rcv.x; }
+  // A covered surfel is backing for the finer ones that replaced it. Its
+  // disc is a tangent plane, which on a convex surface seen at a shallow
+  // angle lies in front of that surface by a fraction of the disc's length,
+  // so it steps back by the whole length to stay behind them.
+  if ((m & COVERED) != 0u) { q -= v * 2.0 * rcv.x * stretchOf(m); }
   out.pos = view.viewProj * vec4f(q, 1.0);
   out.uv = corner;
   out.colour = unpack4x8unorm(col[s]);

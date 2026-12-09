@@ -1,4 +1,4 @@
-import type { CaptureRequest } from './captures';
+import type { Capture, CaptureRequest } from './captures';
 import { type Box3, perpendicular, sphereOf, v3, type Vec3 } from './math';
 import type { Score } from './surfels';
 import { orthogonalUp, type UserCamera } from './userCamera';
@@ -10,6 +10,8 @@ export interface Analysis {
   covered: number;
   holes: number;
   coarse: number;
+  /** Holes dropped because captures saw clear through them. */
+  empty: number;
   /** (holes + coarse) / (covered + holes). */
   needFraction: number;
   /** Per pixel: 0 fine or empty, 1 hole, 2 coarse. */
@@ -27,6 +29,11 @@ export interface PlannerOptions {
   needThreshold: number;
   /** Fewest need pixels (at scoring size) worth a capture. */
   minNeedPixels: number;
+  /**
+   * Focus captures in a row that may fail to lower the view's need by a
+   * tenth before the planner stops; moving the view starts it again.
+   */
+  stallCaptures: number;
   overviewStride: number;
   /**
    * Once a window's straight-on captures are tried, aim one more at its
@@ -40,6 +47,7 @@ export const defaultPlannerOptions: PlannerOptions = {
   coarseDeficit: 1.6,
   needThreshold: 0.01,
   minNeedPixels: 12,
+  stallCaptures: 3,
   overviewStride: 2,
   maxTiltDeg: 45,
 };
@@ -50,6 +58,59 @@ const TILT_BELOW_FACING = Math.cos((50 * Math.PI) / 180);
 const MIN_NORMAL_AGREEMENT = 0.5;
 
 const HOLE_REACH = 6;
+/** Captures whose depth images are kept to tell gaps from holes. */
+const MAX_SEEN = 16;
+/** Steps along a view ray through the scene's bounds when testing for a gap. */
+const GAP_STEPS = 384;
+
+/** The part of a capture that says where it saw empty space. */
+type Seen = Pick<
+  Capture,
+  | 'request'
+  | 'depth'
+  | 'width'
+  | 'height'
+  | 'frameWidth'
+  | 'frameHeight'
+  | 'rect'
+  | 'origin'
+  | 'right'
+  | 'up'
+  | 'dir'
+  | 'halfW'
+  | 'halfH'
+  | 'range'
+>;
+
+/** Whether `capture` saw empty space at the world point (x, y, z). */
+function sawEmpty(capture: Seen, x: number, y: number, z: number): boolean {
+  const rx = x - capture.origin.x;
+  const ry = y - capture.origin.y;
+  const rz = z - capture.origin.z;
+  const { right, up, dir } = capture;
+  const fx =
+    (((rx * right.x + ry * right.y + rz * right.z) / capture.halfW + 1) / 2) *
+    capture.frameWidth;
+  const fy =
+    ((1 - (rx * up.x + ry * up.y + rz * up.z) / capture.halfH) / 2) *
+    capture.frameHeight;
+  if (fx < 0 || fy < 0 || fx >= capture.frameWidth || fy >= capture.frameHeight)
+    return false;
+  // The image is cropped to the geometry, so the rest of the frame is empty.
+  const { rect } = capture;
+  const ix = Math.floor(((fx - rect.x) * capture.width) / rect.width);
+  const iy = Math.floor(((fy - rect.y) * capture.height) / rect.height);
+  if (ix < 0 || iy < 0 || ix >= capture.width || iy >= capture.height)
+    return true;
+  const d = capture.depth[iy * capture.width + ix];
+  if (d === 0xffff) return true;
+  const pixel =
+    ((2 * capture.halfH) / capture.frameHeight) *
+    (rect.height / capture.height);
+  const surface = (d / 65535) * capture.range;
+  const depth = rx * dir.x + ry * dir.y + rz * dir.z;
+  return depth < surface - 2 * pixel - (4 * capture.range) / 65535;
+}
 
 export function analyse(score: Score, coarseDeficit: number): Analysis {
   const { width: w, height: h, data } = score;
@@ -112,12 +173,39 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
       }
     }
   }
+  // A lone need pixel is one sample of a sliver a few display pixels wide,
+  // usually something coarse seen through a gap. No capture aimed at a window
+  // of the view fixes those, and chasing them never ends.
+  const lone: number[] = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (need[i] === 0) continue;
+      let neighbours = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          const yy = y + dy;
+          if ((dx === 0 && dy === 0) || xx < 0 || yy < 0 || xx >= w || yy >= h)
+            continue;
+          if (need[yy * w + xx] !== 0) neighbours++;
+        }
+      }
+      if (neighbours === 0) lone.push(i);
+    }
+  }
+  for (const i of lone) {
+    if (need[i] === 1) holes--;
+    else coarse--;
+    need[i] = 0;
+  }
   return {
     width: w,
     height: h,
     covered,
     holes,
     coarse,
+    empty: 0,
     needFraction: (holes + coarse) / Math.max(covered + holes, 1),
     need,
     depth,
@@ -167,6 +255,10 @@ export class CapturePlanner {
   public lastReason = 'idle';
 
   private bootstrapQueue: CaptureRequest[] = [];
+  private seen: Seen[] = [];
+  private retries = new WeakMap<CaptureRequest, number>();
+  private bestNeed = Infinity;
+  private stalled = 0;
   private tried: Tried[] = [];
   private triedFor?: UserCamera;
   private lastEmptyRebootstrap = -Infinity;
@@ -177,8 +269,85 @@ export class CapturePlanner {
 
   public reset(): void {
     this.bootstrapQueue = [];
+    this.seen = [];
     this.tried = [];
     this.triedFor = undefined;
+    this.bestNeed = Infinity;
+    this.stalled = 0;
+  }
+
+  /** Puts back a start-up capture that failed; the cloud's base needs it. */
+  public retry(request: CaptureRequest): void {
+    if (request.kind !== 'overview' && request.kind !== 'view') return;
+    const attempts = (this.retries.get(request) ?? 0) + 1;
+    this.retries.set(request, attempts);
+    if (attempts <= 2) this.bootstrapQueue.push(request);
+  }
+
+  /** Remembers where a fused capture saw empty space. */
+  public observe(capture: Capture): void {
+    this.seen.push({
+      request: capture.request,
+      depth: capture.depth,
+      width: capture.width,
+      height: capture.height,
+      frameWidth: capture.frameWidth,
+      frameHeight: capture.frameHeight,
+      rect: capture.rect,
+      origin: capture.origin,
+      right: capture.right,
+      up: capture.up,
+      dir: capture.dir,
+      halfW: capture.halfW,
+      halfH: capture.halfH,
+      range: capture.range,
+    });
+    if (this.seen.length > MAX_SEEN) {
+      // Overviews see the whole scene, so the oldest of the others goes first.
+      const oldest = this.seen.findIndex((s) => s.request.kind !== 'overview');
+      this.seen.splice(Math.max(oldest, 0), 1);
+    }
+  }
+
+  /**
+   * Queues, ahead of anything else, one capture straight along the user's
+   * view at the display's detail, so what the user is looking at arrives first.
+   * `last` is the view's analysis from before the cloud was emptied.
+   */
+  public queueView(
+    view: UserCamera,
+    bounds: Box3,
+    captureHeight: number,
+    viewHeight: number,
+    last?: Analysis,
+  ): void {
+    const sphere = sphereOf(bounds);
+    const dir = v3.normalize(v3.sub(view.lookAt, view.position));
+    // Matched to the depth of what the view showed last, when that is known:
+    // the scene's centre can be far behind what a close view looks at.
+    const depths = last != null ? last.depth.filter((d) => d > 0).sort() : [];
+    const depth =
+      depths.length > 0
+        ? depths[depths.length >> 1]
+        : Math.max(
+            v3.dot(v3.sub(sphere.center, view.position), dir),
+            sphere.radius * 0.25,
+          );
+    const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
+    const request: CaptureRequest = {
+      kind: 'view',
+      dir,
+      up: orthogonalUp(dir, view.up),
+      target: v3.add(view.position, v3.scale(dir, depth)),
+      fovHeight: Math.min(
+        2 * sphere.radius,
+        (2 * tanHalf * depth * captureHeight) / viewHeight,
+      ),
+      stride: 1,
+    };
+    this.bootstrapQueue.unshift(request);
+    this.tried = [{ dir, fovHeight: request.fovHeight }];
+    this.triedFor = view;
   }
 
   /**
@@ -216,7 +385,10 @@ export class CapturePlanner {
   public next(context?: PlanContext): CaptureRequest | undefined {
     const queued = this.bootstrapQueue.shift();
     if (queued != null) {
-      this.lastReason = `overview ${6 - this.bootstrapQueue.length}/6`;
+      this.lastReason =
+        queued.kind === 'overview'
+          ? `overview ${6 - this.bootstrapQueue.length}/6`
+          : queued.kind;
       return queued;
     }
     if (context == null) {
@@ -224,6 +396,7 @@ export class CapturePlanner {
       return undefined;
     }
     this.forgetTriedIfViewChanged(context.view);
+    this.dismissGaps(context);
 
     const { analysis } = context;
     if (analysis.covered === 0) {
@@ -245,14 +418,89 @@ export class CapturePlanner {
       return undefined;
     }
 
+    // What is left after a few captures that changed nothing is out of a
+    // straight capture's reach, such as surfaces seen edge-on.
+    if (needPixels < 0.9 * this.bestNeed) {
+      this.bestNeed = needPixels;
+      this.stalled = 0;
+    } else if (this.stalled >= this.options.stallCaptures) {
+      this.lastReason = 'converged (captures stopped helping)';
+      return undefined;
+    }
     const request = this.focusRequest(context);
     if (request == null) {
       this.lastReason = 'converged (rest already tried)';
       return undefined;
     }
+    this.stalled++;
     this.tried.push({ dir: request.dir, fovHeight: request.fovHeight });
     this.lastReason = `${request.kind} (${(analysis.needFraction * 100).toFixed(1)}% need)`;
     return request;
+  }
+
+  /**
+   * A hole is an empty pixel walled in by surfels, which is also what a gap
+   * between parts looks like. Drops the holes whose view ray every step of
+   * the way lies where some capture saw empty space: no capture can fill
+   * those, and chasing them is what keeps the planner busy.
+   */
+  private dismissGaps(context: PlanContext): void {
+    const { analysis, view, aspect } = context;
+    if (analysis.holes === 0 || this.seen.length === 0) return;
+    const { width: w, height: h } = analysis;
+    const eye = view.position;
+    const dir = v3.normalize(v3.sub(view.lookAt, view.position));
+    const right = v3.normalize(v3.cross(dir, view.up));
+    const up = v3.cross(right, dir);
+    const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
+    const sphere = sphereOf(context.bounds);
+    const toEye = v3.sub(eye, sphere.center);
+    const c = v3.dot(toEye, toEye) - sphere.radius * sphere.radius;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (analysis.need[i] !== 1) continue;
+        const ray = v3.normalize(
+          v3.add(
+            dir,
+            v3.add(
+              v3.scale(right, (((x + 0.5) / w) * 2 - 1) * tanHalf * aspect),
+              v3.scale(up, (1 - ((y + 0.5) / h) * 2) * tanHalf),
+            ),
+          ),
+        );
+        const b = v3.dot(toEye, ray);
+        const disc = b * b - c;
+        let gap = true;
+        if (disc > 0 && -b + Math.sqrt(disc) > 0) {
+          const t0 = Math.max(-b - Math.sqrt(disc), 0);
+          const step = (-b + Math.sqrt(disc) - t0) / GAP_STEPS;
+          let latest = this.seen.length - 1;
+          for (let k = 0; k <= GAP_STEPS && gap; k++) {
+            const t = t0 + k * step;
+            const px = eye.x + ray.x * t;
+            const py = eye.y + ray.y * t;
+            const pz = eye.z + ray.z * t;
+            // The capture that cleared the last step usually clears this one.
+            gap = sawEmpty(this.seen[latest], px, py, pz);
+            for (let s = this.seen.length - 1; s >= 0 && !gap; s--) {
+              if (s !== latest && sawEmpty(this.seen[s], px, py, pz)) {
+                gap = true;
+                latest = s;
+              }
+            }
+          }
+        }
+        if (gap) {
+          analysis.need[i] = 0;
+          analysis.holes--;
+          analysis.empty++;
+        }
+      }
+    }
+    analysis.needFraction =
+      (analysis.holes + analysis.coarse) /
+      Math.max(analysis.covered + analysis.holes, 1);
   }
 
   private forgetTriedIfViewChanged(view: UserCamera): void {
@@ -274,6 +522,8 @@ export class CapturePlanner {
     }
     this.tried = [];
     this.triedFor = view;
+    this.bestNeed = Infinity;
+    this.stalled = 0;
   }
 
   private focusRequest(context: PlanContext): CaptureRequest | undefined {

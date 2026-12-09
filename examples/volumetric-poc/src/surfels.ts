@@ -224,11 +224,12 @@ export class SurfelCloud {
 
     this.indexBindGroupLayout = device.createBindGroupLayout({
       entries: [
-        buf(0, V, 'uniform'),
+        buf(0, V | F, 'uniform'),
         buf(1, V, 'read-only-storage'),
         buf(2, V, 'read-only-storage'),
         buf(3, V, 'read-only-storage'),
-        buf(4, V, 'read-only-storage'),
+        buf(4, V | F, 'read-only-storage'),
+        { binding: 5, visibility: F, texture: { sampleType: 'uint' } },
       ],
     });
     const indexModule = device.createShaderModule({ code: indexMapShader });
@@ -353,17 +354,6 @@ export class SurfelCloud {
       layout: cloudLayout,
       entries: cloudEntries(this.scoreUniform),
     });
-    this.indexBindGroup = device.createBindGroup({
-      layout: this.indexBindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.capUniform } },
-        { binding: 1, resource: { buffer: this.pos } },
-        { binding: 2, resource: { buffer: this.nrm } },
-        { binding: 3, resource: { buffer: this.rc } },
-        { binding: 4, resource: { buffer: this.flags } },
-      ],
-    });
-
     this.reset();
   }
 
@@ -843,6 +833,17 @@ export class SurfelCloud {
       }),
     };
     this.targets = targets;
+    this.indexBindGroup = device.createBindGroup({
+      layout: this.indexBindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.capUniform } },
+        { binding: 1, resource: { buffer: this.pos } },
+        { binding: 2, resource: { buffer: this.nrm } },
+        { binding: 3, resource: { buffer: this.rc } },
+        { binding: 4, resource: { buffer: this.flags } },
+        { binding: 5, resource: targets.depth.createView() },
+      ],
+    });
     this.fusionBindGroup = device.createBindGroup({
       layout: this.fusionLayout,
       entries: [

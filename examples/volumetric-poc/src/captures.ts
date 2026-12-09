@@ -5,7 +5,7 @@ import type {
 
 import { boundsKey, type Box3, sphereOf, v3, type Vec3 } from './math';
 
-export type CaptureKind = 'overview' | 'focus' | 'tilted';
+export type CaptureKind = 'view' | 'overview' | 'focus' | 'tilted';
 
 export interface CaptureRequest {
   kind: CaptureKind;
@@ -76,6 +76,8 @@ export interface FrameLogEntry {
   match: 'capture' | 'reference' | 'refinement' | 'other';
   partial: boolean;
   ownsDepth: boolean;
+  /** Visible item count the frame's scene summary reports. */
+  visible?: number;
   camera: 'orthographic' | 'perspective';
   frame: string;
   rect: string;
@@ -117,6 +119,8 @@ export class CaptureClient {
   public lastLatencyMs = 0;
   /** Wait for the final (temporally refined) frame instead of the first. */
   public waitForFinal = false;
+  /** Why the last capture could not be decoded. */
+  public lastError?: string;
   public readonly frameLog: FrameLogEntry[] = [];
 
   private pending?: Pending;
@@ -297,7 +301,10 @@ export class CaptureClient {
         this.pending = undefined;
         void this.decode(frame, pending).then(
           (capture) => pending.resolve(capture),
-          () => pending.resolve('no-depth'),
+          (error) => {
+            this.lastError = String(error);
+            pending.resolve('no-depth');
+          },
         );
       }
       return;
@@ -323,6 +330,7 @@ export class CaptureClient {
       match,
       partial: frame.partialFrame,
       ownsDepth,
+      visible: frame.scene.sceneViewSummary.visibleSummary?.count,
       camera: frame.scene.camera.isOrthographic()
         ? 'orthographic'
         : 'perspective',
@@ -330,12 +338,38 @@ export class CaptureClient {
       rect: `${attr.imageRect.x},${attr.imageRect.y} ${attr.imageRect.width}x${attr.imageRect.height}`,
       image: `scale ${attr.imageScale}`,
     });
-    if (this.frameLog.length > 60) this.frameLog.shift();
+    if (this.frameLog.length > 400) this.frameLog.shift();
+  }
+
+  /**
+   * Turns a frame nobody asked for into a capture, such as the frame a
+   * session starts with, which already shows the user's first view.
+   */
+  public adopt(
+    frame: ReceivedFrame,
+    kind: CaptureRequest['kind'],
+  ): Promise<Capture> | undefined {
+    const camera = frame.scene.camera;
+    if (!camera.isOrthographic() || frame.depthBufferBytes == null)
+      return undefined;
+    const ortho = camera as ReceivedOrthographicCamera;
+    return this.decode(frame, {
+      id: crypto.randomUUID(),
+      request: {
+        kind,
+        dir: v3.normalize(ortho.direction),
+        up: ortho.up,
+        target: ortho.lookAt,
+        fovHeight: 2 * ortho.top,
+        stride: 1,
+      },
+      sentAt: performance.now(),
+    });
   }
 
   private async decode(
     frame: ReceivedFrame,
-    pending: Pending,
+    pending: Pick<Pending, 'id' | 'request' | 'sentAt'>,
   ): Promise<Capture> {
     const camera = frame.scene.camera as ReceivedOrthographicCamera;
     const attr = frame.image.imageAttr;

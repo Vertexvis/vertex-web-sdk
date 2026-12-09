@@ -100,6 +100,7 @@ const state = {
   reference: false,
   lastSendAt: -Infinity,
   latencyEma: 400,
+  scoreMs: 0,
   analysis: undefined as Analysis | undefined,
   stats: undefined as CloudStats | undefined,
   prevStats: undefined as CloudStats | undefined,
@@ -107,6 +108,8 @@ const state = {
   records: [] as CaptureRecord[],
   lastCapture: undefined as (Capture & { camera: CaptureCameras }) | undefined,
   lastFailure: undefined as string | undefined,
+  failures: [] as string[],
+  flushLog: [] as string[],
   referenceFor: undefined as UserCamera | undefined,
   flushes: 0,
   loadError: undefined as string | undefined,
@@ -155,10 +158,12 @@ function aspect(): number {
   return canvas.width / Math.max(canvas.height, 1);
 }
 
-function flush(reason: string): void {
+function flush(reason: string, have?: Capture): void {
   const { cloud, bounds } = state;
   if (cloud == null || bounds == null) return;
   state.flushes++;
+  state.flushLog.push(`${Math.round(performance.now())} ms: ${reason}`);
+  if (state.flushLog.length > 20) state.flushLog.shift();
   cloud.reset(quantBoxFor(bounds));
   state.planner.reset();
   const camera = state.controller.camera;
@@ -169,6 +174,15 @@ function flush(reason: string): void {
       ? v3.normalize(v3.sub(camera.lookAt, camera.position))
       : undefined,
   );
+  if (camera != null && have?.request.kind !== 'view') {
+    state.planner.queueView(
+      camera,
+      bounds,
+      state.captureSize,
+      canvas.height,
+      state.analysis,
+    );
+  }
   state.analysis = undefined;
   state.evictStage = 0;
   console.info(`Cloud flushed: ${reason}`);
@@ -284,6 +298,7 @@ async function planOnce(): Promise<void> {
 
   let analysis: Analysis | undefined;
   if (!state.planner.bootstrapping) {
+    const scoreStart = performance.now();
     const score = await cloud.score(
       viewFor(view, bounds),
       SCORE_WIDTH,
@@ -291,6 +306,8 @@ async function planOnce(): Promise<void> {
       canvas.height,
     );
     if (score == null) return;
+    state.scoreMs =
+      state.scoreMs * 0.7 + (performance.now() - scoreStart) * 0.3;
     analysis = analyse(score, state.planner.options.coarseDeficit);
     state.analysis = analysis;
   }
@@ -327,6 +344,9 @@ async function planOnce(): Promise<void> {
   const result = await client.request(request, bounds);
   if (typeof result === 'string') {
     state.lastFailure = result;
+    state.failures.push(`${request.kind}: ${result}`);
+    if (state.failures.length > 20) state.failures.shift();
+    state.planner.retry(request);
     return;
   }
   ingestCapture(result, camera);
@@ -336,15 +356,14 @@ function ingestCapture(capture: Capture, view: UserCamera): void {
   const { cloud } = state;
   if (cloud == null) return;
   if (state.contentKey != null && capture.contentKey !== state.contentKey) {
+    // The capture that reveals a change already shows the new content, so
+    // it is fused into the emptied cloud rather than asked for again.
     state.contentKey = capture.contentKey;
     state.bounds = capture.bounds;
-    flush('scene content changed');
-    return;
-  }
-  if (cloud.box != null && !boxContains(cloud.box, capture.bounds)) {
+    flush('scene content changed', capture);
+  } else if (cloud.box != null && !boxContains(cloud.box, capture.bounds)) {
     state.bounds = capture.bounds;
-    flush('scene grew beyond the quantisation box');
-    return;
+    flush('scene grew beyond the quantisation box', capture);
   }
   state.latencyEma =
     state.latencyEma * 0.7 + (capture.receivedAt - capture.sentAt) * 0.3;
@@ -352,6 +371,7 @@ function ingestCapture(capture: Capture, view: UserCamera): void {
     lit: state.lit,
     texelOffset: state.texelOffset,
   });
+  state.planner.observe(capture);
   state.lastCapture = {
     ...capture,
     camera: {
@@ -545,6 +565,10 @@ function updateHud(now: number): void {
         `${client.lastLatencyMs.toFixed(0)} ms last, ${state.latencyEma.toFixed(0)} ms average`,
       ],
       [
+        'Cycle',
+        `${recent.length > 1 ? ((recent[recent.length - 1].t - recent[0].t) / (recent.length - 1)).toFixed(0) : '–'} ms per capture over 5 s; ${state.scoreMs.toFixed(0)} ms of it scoring the view`,
+      ],
+      [
         'Other frames',
         `${client.refinementFrames} refinement, ${client.unsolicitedFrames} unsolicited`,
       ],
@@ -571,10 +595,15 @@ function updateHud(now: number): void {
   if (analysis != null) {
     rows.push([
       'Need',
-      `${(analysis.needFraction * 100).toFixed(1)}% (${analysis.holes} hole, ${analysis.coarse} coarse of ${analysis.covered} px at ${analysis.width}×${analysis.height})`,
+      `${(analysis.needFraction * 100).toFixed(1)}% (${analysis.holes} hole, ${analysis.coarse} coarse of ${analysis.covered} px at ${analysis.width}×${analysis.height}; ${analysis.empty} gaps seen empty)`,
     ]);
   }
-  if (state.flushes > 0) rows.push(['Flushes', String(state.flushes)]);
+  if (state.flushes > 0) {
+    rows.push([
+      'Flushes',
+      `${state.flushes}; last at ${state.flushLog[state.flushLog.length - 1]}`,
+    ]);
+  }
   hud.replaceChildren(
     ...rows.map(([k, v]) => {
       const row = document.createElement('div');
@@ -747,6 +776,15 @@ function begin(frame: ReceivedFrame): void {
     state.controller.worldUp,
     dir,
   );
+  // The session's first frame is already the view the user starts with.
+  const view = state.controller.camera;
+  const first = state.client?.adopt(frame, 'view');
+  if (first != null && view != null) {
+    first.then(
+      (capture) => ingestCapture(capture, view),
+      () => undefined,
+    );
+  }
 }
 
 /** Hooks for scripted measurement from the console or a driver script. */
