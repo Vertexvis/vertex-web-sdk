@@ -1,10 +1,10 @@
-import { grpc } from '@improbable-eng/grpc-web';
 import { OffsetPager } from '@vertexvis/scene-tree-protos/core/protos/paging_pb';
 import { Uuid } from '@vertexvis/scene-tree-protos/core/protos/uuid_pb';
 import {
   IndexingStatus,
   Node,
 } from '@vertexvis/scene-tree-protos/scenetree/protos/domain_pb';
+import { SceneTreeAPIClient } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_grpc_web_pb';
 import {
   CollapseAllRequest,
   CollapseNodeRequest,
@@ -23,13 +23,8 @@ import {
   SubscribeRequest,
   SubscribeResponse,
 } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
-import {
-  ResponseStream,
-  SceneTreeAPIClient,
-  ServiceError,
-  UnaryResponse,
-} from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service';
 import { Async, Disposable, EventDispatcher, Listener } from '@vertexvis/utils';
+import { ClientReadableStream, Metadata, RpcError, StatusCode } from 'grpc-web';
 import { throttle } from 'throttle-debounce';
 
 import { MetadataKey } from '../types';
@@ -98,7 +93,7 @@ export interface ConnectingState {
 
 export interface SubscriptionStatusState {
   attempt: number;
-  stream: ResponseStream<SubscribeResponse>;
+  stream: ClientReadableStream<SubscribeResponse>;
 }
 
 export interface ConnectedState {
@@ -172,7 +167,7 @@ export class SceneTreeController {
   private activeRowRange = [0, 0];
   private metadataKeys: MetadataKey[] = [];
   private debugLogs = false;
-  private pendingFilterGrpcRes?: UnaryResponse;
+  private pendingFilterGrpcRes?: ClientReadableStream<FilterResponse>;
 
   private reconnectTimer?: number;
   private loadingTimer?: number;
@@ -918,7 +913,7 @@ export class SceneTreeController {
    * Performs a network request that will listen to server-side changes of the
    * scene tree's data.
    */
-  private subscribe(): Promise<ResponseStream<SubscribeResponse>> {
+  private subscribe(): Promise<ClientReadableStream<SubscribeResponse>> {
     return this.ifConnectionHasJwt((jwt) => {
       const stream = this.requestServerStream(jwt, (metadata) => {
         const sub = this.client.subscribe(new SubscribeRequest(), metadata);
@@ -1020,7 +1015,7 @@ export class SceneTreeController {
         }
       });
 
-      stream.on('status', (s) => {
+      stream.on('status', (s: any) => {
         if (s.code !== 0) {
           console.error(
             `Failed to subscribe to scene tree with code=${s.code}, details=${s.details}`,
@@ -1282,7 +1277,7 @@ export class SceneTreeController {
         this.client.getTree(req, metadata, handler);
       });
     } catch (error) {
-      if (!isGrpcServiceError(error) || error.code !== grpc.Code.Unavailable) {
+      if (!isGrpcServiceError(error) || error.code !== StatusCode.UNAVAILABLE) {
         throw error;
       }
 
@@ -1308,8 +1303,8 @@ export class SceneTreeController {
   private requestUnary<R>(
     jwt: string,
     req: (
-      metadata: grpc.Metadata,
-      handler: (err: ServiceError | null, res: R | null) => void,
+      metadata: Metadata,
+      handler: (err: RpcError | null, res: R | null) => void,
     ) => void,
   ): Promise<R> {
     return new Promise((resolve, reject) => {
@@ -1334,16 +1329,16 @@ export class SceneTreeController {
   // TODO(dan): move to shared grpc lib
   private requestServerStream<R>(
     jwt: string,
-    req: (metadata: grpc.Metadata) => ResponseStream<R>,
-  ): ResponseStream<R> {
+    req: (metadata: Metadata) => ClientReadableStream<R>,
+  ): ClientReadableStream<R> {
     const metadata = this.createJwtMetadata(jwt);
     return req(metadata);
   }
 
-  private createJwtMetadata(jwt: string): grpc.Metadata {
-    return new grpc.Metadata({
+  private createJwtMetadata(jwt: string): Metadata {
+    return {
       'jwt-context': JSON.stringify({ jwt }),
-    });
+    };
   }
 
   private async ifConnectionHasJwt<T>(then: (jwt: string) => T): Promise<T> {
@@ -1373,20 +1368,20 @@ export class SceneTreeController {
   }
 
   private getConnectionError(
-    e: ServiceError | Error | unknown,
+    e: RpcError | Error | unknown,
   ): SceneTreeErrorDetails {
     if (isGrpcServiceError(e)) {
-      if (e.code === grpc.Code.FailedPrecondition) {
+      if (e.code === StatusCode.FAILED_PRECONDITION) {
         return new SceneTreeErrorDetails(
           'SCENE_TREE_DISABLED',
           SceneTreeErrorCode.SCENE_TREE_DISABLED,
         );
-      } else if (e.code === grpc.Code.Unauthenticated) {
+      } else if (e.code === StatusCode.UNAUTHENTICATED) {
         return new SceneTreeErrorDetails(
           'UNAUTHORIZED',
           SceneTreeErrorCode.UNAUTHORIZED,
         );
-      } else if (e.code === grpc.Code.Aborted) {
+      } else if (e.code === StatusCode.ABORTED) {
         return new SceneTreeErrorDetails('ABORTED', SceneTreeErrorCode.ABORTED);
       } else {
         return new SceneTreeErrorDetails('UNKNOWN', SceneTreeErrorCode.UNKNOWN);

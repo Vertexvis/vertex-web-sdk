@@ -1,11 +1,11 @@
 import { Pager } from '@vertexvis/scene-tree-protos/core/protos/paging_pb';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import {
   GetSceneViewItemRequest,
   GetSceneViewItemResponse,
   ListSceneItemMetadataRequest,
   ListSceneItemMetadataResponse,
 } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
 import { UUID } from '@vertexvis/utils';
 import { FieldMask } from 'google-protobuf/google/protobuf/field_mask_pb';
 

@@ -340,6 +340,30 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@grpc/grpc-js@npm:^1.14.7":
+  version: 1.14.7
+  resolution: "@grpc/grpc-js@npm:1.14.7"
+  dependencies:
+    "@grpc/proto-loader": "npm:^0.8.0"
+    "@js-sdsl/ordered-map": "npm:^4.4.2"
+  checksum: 10c0/9f6dd28237edbd868f4aeb775f2c9f51a57b1b5ed35cc8dad36cd7b1c7d40010abe3bcba525035fea99dbbffa800a2ead88f57f08af2f623c0962861b68a059a
+  languageName: node
+  linkType: hard
+
+"@grpc/proto-loader@npm:^0.8.0":
+  version: 0.8.1
+  resolution: "@grpc/proto-loader@npm:0.8.1"
+  dependencies:
+    lodash.camelcase: "npm:^4.3.0"
+    long: "npm:^5.0.0"
+    protobufjs: "npm:^7.5.5"
+    yargs: "npm:^17.7.2"
+  bin:
+    proto-loader-gen-types: build/bin/proto-loader-gen-types.js
+  checksum: 10c0/900814c2cbedd76ce5de083adc0696f746a652a79eeb09e8d04d53b864179e2c9aa127997b9bba8ef5f0ce0c11ee700a0e467732eb6cb1f3efdb952583533ccf
+  languageName: node
+  linkType: hard
+
 "@humanfs/core@npm:^0.19.2":
   version: 0.19.2
   resolution: "@humanfs/core@npm:0.19.2"
@@ -378,17 +402,6 @@ __metadata:
   version: 0.4.3
   resolution: "@humanwhocodes/retry@npm:0.4.3"
   checksum: 10c0/3775bb30087d4440b3f7406d5a057777d90e4b9f435af488a4923ef249e93615fb78565a85f173a186a076c7706a81d0d57d563a2624e4de2c5c9c66c486ce42
-  languageName: node
-  linkType: hard
-
-"@improbable-eng/grpc-web@npm:^0.15.0":
-  version: 0.15.0
-  resolution: "@improbable-eng/grpc-web@npm:0.15.0"
-  dependencies:
-    browser-headers: "npm:^0.4.1"
-  peerDependencies:
-    google-protobuf: ^3.14.0
-  checksum: 10c0/98949a73bf98a54e5df02a3a13e3dadad83a610a35ed57600e566a842777e02bec71de413e42a7728267a38c5ccf30af67fe516486e68546c2701e95d2446f5c
   languageName: node
   linkType: hard
 
@@ -724,6 +737,13 @@ __metadata:
     "@jridgewell/resolve-uri": "npm:^3.1.0"
     "@jridgewell/sourcemap-codec": "npm:^1.4.14"
   checksum: 10c0/4b30ec8cd56c5fd9a661f088230af01e0c1a3888d11ffb6b47639700f71225be21d1f7e168048d6d4f9449207b978a235c07c8f15c07705685d16dc06280e9d9
+  languageName: node
+  linkType: hard
+
+"@js-sdsl/ordered-map@npm:^4.4.2":
+  version: 4.4.2
+  resolution: "@js-sdsl/ordered-map@npm:4.4.2"
+  checksum: 10c0/cc7e15dc4acf6d9ef663757279600bab70533d847dcc1ab01332e9e680bd30b77cdf9ad885cc774276f51d98b05a013571c940e5b360985af5eb798dc1a2ee2b
   languageName: node
   linkType: hard
 
@@ -2644,23 +2664,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@vertexvis/scene-tree-protos@npm:^0.1.35":
-  version: 0.1.35
-  resolution: "@vertexvis/scene-tree-protos@npm:0.1.35"
+"@vertexvis/scene-tree-protos@npm:^0.1.36":
+  version: 0.1.36
+  resolution: "@vertexvis/scene-tree-protos@npm:0.1.36"
   peerDependencies:
-    "@improbable-eng/grpc-web": ">=0.14.0"
-    google-protobuf: ">=3.15.7"
-  checksum: 10c0/ef911c03457562aaf5cc316c6d24d7a9490a938ff25aace13c6b8b7e0f97ec070b7dc41d49a6773f94e23c24f49a4c0872d22354a22fdb7d59929183ede91b07
+    google-protobuf: ">=4.0.3"
+    grpc-web: ^2.1.1
+  checksum: 10c0/ce412eda2ece9577e2e03c8107fb1d851f260a7870589a292a48497fe2b3abb9cd13cdb658890f205455646624ea3220229a8a4bc6340b64fd0302f52651253f
   languageName: node
   linkType: hard
 
-"@vertexvis/scene-view-protos@npm:^0.8.6":
-  version: 0.8.6
-  resolution: "@vertexvis/scene-view-protos@npm:0.8.6"
+"@vertexvis/scene-view-protos@npm:^0.8.7":
+  version: 0.8.7
+  resolution: "@vertexvis/scene-view-protos@npm:0.8.7"
   peerDependencies:
-    "@improbable-eng/grpc-web": ">=0.14.0"
-    google-protobuf: ">=3.15.7"
-  checksum: 10c0/5e6d84c1d5f5b5eed49f6e6d6c835c7666ac7cff75325eaad2ee58bf2f48a8a2cc9e2c19d685e9cea7664c5a1db9e0d656b7d7d7d298f85b5e72a521937ebce0
+    google-protobuf: ">=4.0.3"
+    grpc-web: ^2.1.1
+  checksum: 10c0/8d14b7dcb0293cecdddb1fee16806b92e1faadfa2ac37e50afd517b5d07094d92dce921b580e9bd1b55a11ff0528247a50d257c8d04cfd3021f737d4584803a5
   languageName: node
   linkType: hard
 
@@ -2755,7 +2775,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@vertexvis/viewer@workspace:packages/viewer"
   dependencies:
-    "@improbable-eng/grpc-web": "npm:^0.15.0"
+    "@grpc/grpc-js": "npm:^1.14.7"
     "@rollup/plugin-commonjs": "npm:^29.0.3"
     "@rollup/plugin-node-resolve": "npm:^16.0.3"
     "@rollup/plugin-terser": "npm:^1.0.2"
@@ -2771,12 +2791,13 @@ __metadata:
     "@vertexvis/frame-streaming-protos": "npm:^0.18.13"
     "@vertexvis/geometry": "npm:1.1.3"
     "@vertexvis/html-templates": "npm:1.1.3"
-    "@vertexvis/scene-tree-protos": "npm:^0.1.35"
-    "@vertexvis/scene-view-protos": "npm:^0.8.6"
+    "@vertexvis/scene-tree-protos": "npm:^0.1.36"
+    "@vertexvis/scene-view-protos": "npm:^0.8.7"
     "@vertexvis/stream-api": "npm:1.1.3"
     "@vertexvis/typescript-config-vertexvis": "npm:1.3.2"
     "@vertexvis/utils": "npm:1.1.3"
     "@vertexwebsdk/build": "npm:1.1.3"
+    browser-headers: "npm:^0.4.1"
     chance: "npm:^1.1.13"
     change-case: "npm:^5.4.4"
     classnames: "npm:^2.5.1"
@@ -2785,6 +2806,7 @@ __metadata:
     fast-deep-equal: "npm:^3.1.3"
     fast-png: "npm:^8.0.0"
     google-protobuf: "npm:4.0.3"
+    grpc-web: "npm:^2.1.1"
     happy-dom: "npm:21.0.4"
     jsonwebtoken: "npm:^9.0.3"
     jwt-decode: "npm:^4.0.0"
@@ -4465,6 +4487,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"grpc-web@npm:^2.1.1":
+  version: 2.1.1
+  resolution: "grpc-web@npm:2.1.1"
+  checksum: 10c0/972548074f778eb78ecc5ec4b3cb30182e7c68dd7648c51e11a8a91ed9faa8e544b1377d95876e0d5bcdd5b6df78131cd808823c1d55cfa31f508f0d5ebc5147
+  languageName: node
+  linkType: hard
+
 "handlebars@npm:4.7.10":
   version: 4.7.10
   resolution: "handlebars@npm:4.7.10"
@@ -5341,6 +5370,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"lodash.camelcase@npm:^4.3.0":
+  version: 4.3.0
+  resolution: "lodash.camelcase@npm:4.3.0"
+  checksum: 10c0/fcba15d21a458076dd309fce6b1b4bf611d84a0ec252cb92447c948c533ac250b95d2e00955801ebc367e5af5ed288b996d75d37d2035260a937008e14eaf432
+  languageName: node
+  linkType: hard
+
 "lodash.includes@npm:^4.3.0":
   version: 4.3.0
   resolution: "lodash.includes@npm:4.3.0"
@@ -5400,7 +5436,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"long@npm:^5.3.2":
+"long@npm:^5.0.0, long@npm:^5.3.2":
   version: 5.3.2
   resolution: "long@npm:5.3.2"
   checksum: 10c0/7130fe1cbce2dca06734b35b70d380ca3f70271c7f8852c922a7c62c86c4e35f0c39290565eca7133c625908d40e126ac57c02b1b1a4636b9457d77e1e60b981
@@ -6462,7 +6498,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"protobufjs@npm:^7.6.6":
+"protobufjs@npm:^7.5.5, protobufjs@npm:^7.6.6":
   version: 7.6.6
   resolution: "protobufjs@npm:7.6.6"
   dependencies:
@@ -7903,6 +7939,21 @@ __metadata:
     y18n: "npm:^5.0.5"
     yargs-parser: "npm:^22.0.0"
   checksum: 10c0/7419338c3c00f9143ec6b6ab168335061c6f5342d161642aec23ff119e28cac1c417e0eca1d7dc82fd084f07207cc5d34c7d8315f605c0e3dbf12c350e405f3f
+  languageName: node
+  linkType: hard
+
+"yargs@npm:^17.7.2":
+  version: 17.7.3
+  resolution: "yargs@npm:17.7.3"
+  dependencies:
+    cliui: "npm:^8.0.1"
+    escalade: "npm:^3.1.1"
+    get-caller-file: "npm:^2.0.5"
+    require-directory: "npm:^2.1.1"
+    string-width: "npm:^4.2.3"
+    y18n: "npm:^5.0.5"
+    yargs-parser: "npm:^21.1.1"
+  checksum: 10c0/7a28572f7e785a57886e34fdbddb9b28756dec552e1453d5f6e7cdd00ad8721a4e8c4321d33683f5e61cacb36ad43258adbb48396b71ec4ed14abee0fc0d0c1f
   languageName: node
   linkType: hard
 

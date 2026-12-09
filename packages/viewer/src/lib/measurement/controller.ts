@@ -1,11 +1,11 @@
 import { ModelEntity } from '@vertexvis/scene-view-protos/core/protos/model_entity_pb';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import {
   MeasureRequest,
   MeasureResponse,
   ModelEntityUpdate,
   UpdateModelEntitiesRequest,
 } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
 import { BoolValue } from 'google-protobuf/google/protobuf/wrappers_pb';
 
 import { createMetadata, JwtProvider, requestUnary } from '../grpc';

@@ -1,11 +1,11 @@
 import type { Mock } from '#test/mock-types';
 vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service',
+  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb',
 );
 
 import { Vector3 } from '@vertexvis/geometry';
 import { ModelEntity } from '@vertexvis/scene-view-protos/core/protos/model_entity_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 
 import {
   makeMeasureResponse,

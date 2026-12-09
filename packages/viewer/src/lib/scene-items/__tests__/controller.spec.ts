@@ -1,6 +1,6 @@
 import { PropertyCategory } from '@vertexvis/scene-view-protos/sceneview/protos/domain_pb';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import { ListSceneItemMetadataResponse } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
 import { UUID } from '@vertexvis/utils';
 
 import { mockGrpcUnaryResult } from '../../../testing';

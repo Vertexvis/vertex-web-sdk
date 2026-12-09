@@ -1,5 +1,6 @@
 import { Uuid } from '@vertexvis/scene-tree-protos/core/protos/uuid_pb';
 import { Pager } from '@vertexvis/scene-view-protos/core/protos/paging_pb';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import {
   CreateSceneViewAnnotationSetRequest,
   DeleteSceneViewAnnotationSetRequest,
@@ -8,7 +9,6 @@ import {
   ListSceneViewAnnotationSetsRequest,
   ListSceneViewAnnotationSetsResponse,
 } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
 import { Disposable, EventDispatcher, UUID } from '@vertexvis/utils';
 import { Async } from '@vertexvis/utils';
 
