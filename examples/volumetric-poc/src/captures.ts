@@ -5,7 +5,7 @@ import type {
 
 import { boundsKey, type Box3, sphereOf, v3, type Vec3 } from './math';
 
-export type CaptureKind = 'overview' | 'focus';
+export type CaptureKind = 'overview' | 'focus' | 'tilted';
 
 export interface CaptureRequest {
   kind: CaptureKind;

@@ -673,9 +673,17 @@ fn fs(in: Out) -> @location(0) vec4f {
   return vec4f(c, 1.0);
 }
 
+// 0 for no reliable normal, else 1 + the octahedral normal as two 11-bit
+// halves, which f32 holds exactly.
+fn scoreNormal(n: vec3f, flags: u32) -> f32 {
+  if ((flags & NORMAL_OK) == 0u) { return 0.0; }
+  let q = vec2u(round((unpack2x16snorm(encodeNormal(n)) * 0.5 + 0.5) * 2047.0));
+  return f32(1u + q.x * 2048u + q.y);
+}
+
 @fragment
 fn fsScore(in: Out) -> @location(0) vec4f {
   if (dot(in.uv, in.uv) > 1.0) { discard; }
-  return vec4f(1.0, in.deficit, in.viewDepth, 0.0);
+  return vec4f(1.0, in.deficit, in.viewDepth, scoreNormal(normalize(in.normal), in.flags));
 }
 `;

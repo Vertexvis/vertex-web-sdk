@@ -16,6 +16,8 @@ export interface Analysis {
   need: Uint8Array;
   /** Per pixel view depth, with holes given a neighbour's depth. */
   depth: Float32Array;
+  /** Per pixel score normal code, with holes given a neighbour's; 0 none. */
+  normal: Uint32Array;
 }
 
 export interface PlannerOptions {
@@ -26,6 +28,12 @@ export interface PlannerOptions {
   /** Fewest need pixels (at scoring size) worth a capture. */
   minNeedPixels: number;
   overviewStride: number;
+  /**
+   * Once a window's straight-on captures are tried, aim one more at its
+   * surface's normal, turned at most this many degrees from the user's line
+   * of sight. 0 turns tilted captures off.
+   */
+  maxTiltDeg: number;
 }
 
 export const defaultPlannerOptions: PlannerOptions = {
@@ -33,7 +41,13 @@ export const defaultPlannerOptions: PlannerOptions = {
   needThreshold: 0.01,
   minNeedPixels: 12,
   overviewStride: 2,
+  maxTiltDeg: 45,
 };
+
+/** A window whose surface faces the user's line of sight this well is not tilted. */
+const TILT_BELOW_FACING = Math.cos((50 * Math.PI) / 180);
+/** Normals spread wider than this (mean length) give no direction to tilt to. */
+const MIN_NORMAL_AGREEMENT = 0.5;
 
 const HOLE_REACH = 6;
 
@@ -42,9 +56,11 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
   const n = w * h;
   const isCovered = new Uint8Array(n);
   const depth = new Float32Array(n);
+  const normal = new Uint32Array(n);
   for (let i = 0; i < n; i++) {
     isCovered[i] = data[i * 4] > 0.5 ? 1 : 0;
     depth[i] = isCovered[i] === 1 ? data[i * 4 + 2] : NaN;
+    normal[i] = isCovered[i] === 1 ? data[i * 4 + 3] : 0;
   }
   const need = new Uint8Array(n);
   let covered = 0;
@@ -71,6 +87,7 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
       // rather than background.
       let sides = 0;
       let nearDepth = NaN;
+      let nearNormal = 0;
       for (const [dx, dy] of dirs) {
         for (let k = 1; k <= HOLE_REACH; k++) {
           const xx = x + dx * k;
@@ -79,7 +96,10 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
           const j = yy * w + xx;
           if (isCovered[j] === 1) {
             sides++;
-            if (Number.isNaN(nearDepth)) nearDepth = depth[j];
+            if (Number.isNaN(nearDepth)) {
+              nearDepth = depth[j];
+              nearNormal = normal[j];
+            }
             break;
           }
         }
@@ -87,6 +107,7 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
       if (sides >= 3) {
         need[i] = 1;
         depth[i] = nearDepth;
+        normal[i] = nearNormal;
         holes++;
       }
     }
@@ -100,7 +121,23 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
     needFraction: (holes + coarse) / Math.max(covered + holes, 1),
     need,
     depth,
+    normal,
   };
+}
+
+/** Decodes a score normal code; undefined for 0. */
+export function decodeScoreNormal(code: number): Vec3 | undefined {
+  if (code === 0) return undefined;
+  const v = code - 1;
+  let x = (Math.floor(v / 2048) / 2047) * 2 - 1;
+  let y = ((v % 2048) / 2047) * 2 - 1;
+  const z = 1 - Math.abs(x) - Math.abs(y);
+  if (z < 0) {
+    const t = -z;
+    x += x >= 0 ? -t : t;
+    y += y >= 0 ? -t : t;
+  }
+  return v3.normalize({ x, y, z });
 }
 
 interface Tried {
@@ -122,7 +159,8 @@ export interface PlanContext {
 /**
  * Chooses the next capture: overview captures until the scene has a coarse
  * layer, then focus captures aimed at the part of the view that most lacks
- * surfels or detail, sized so a capture pixel matches a display pixel there.
+ * surfels or detail, sized so a capture pixel matches a display pixel there,
+ * and tilted towards surfaces the user's line of sight meets at a grazing angle.
  */
 export class CapturePlanner {
   public options: PlannerOptions = { ...defaultPlannerOptions };
@@ -213,7 +251,7 @@ export class CapturePlanner {
       return undefined;
     }
     this.tried.push({ dir: request.dir, fovHeight: request.fovHeight });
-    this.lastReason = `focus (${(analysis.needFraction * 100).toFixed(1)}% need)`;
+    this.lastReason = `${request.kind} (${(analysis.needFraction * 100).toFixed(1)}% need)`;
     return request;
   }
 
@@ -296,17 +334,19 @@ export class CapturePlanner {
 
     for (const c of candidates) {
       if (c.need < this.options.minNeedPixels) break;
-      let pixels: { x: number; y: number; depth: number }[] = [];
+      let pixels: { x: number; y: number; depth: number; i: number }[] = [];
       for (let y = c.y; y < c.y + winH; y++) {
         for (let x = c.x; x < c.x + winW; x++) {
           const i = y * w + x;
           if (analysis.need[i] === 0) continue;
           const d = analysis.depth[i];
-          if (Number.isFinite(d) && d > 0) pixels.push({ x, y, depth: d });
+          if (Number.isFinite(d) && d > 0) pixels.push({ x, y, depth: d, i });
         }
       }
       if (pixels.length === 0) continue;
       pixels.sort((a, b) => a.depth - b.depth);
+      const windowPixels = pixels;
+      let straight: CaptureRequest | undefined;
 
       // A capture matched to the median depth leaves nearer surfaces coarse.
       // When that capture has been tried, aim one matched to the nearer half.
@@ -348,8 +388,7 @@ export class CapturePlanner {
           2 * sphere.radius,
           (2 * tanHalf * depth * context.captureHeight) / context.viewHeight,
         );
-        if (isSeen(captureDir, fovHeight)) continue;
-        return {
+        const request: CaptureRequest = {
           kind: 'focus',
           dir: captureDir,
           up: orthogonalUp(captureDir, view.up),
@@ -357,8 +396,62 @@ export class CapturePlanner {
           fovHeight,
           stride: 1,
         };
+        if (level === 0) straight = request;
+        if (isSeen(captureDir, fovHeight)) continue;
+        return request;
+      }
+
+      const tilted =
+        straight != null
+          ? this.tilt(straight, windowPixels, analysis)
+          : undefined;
+      if (tilted != null && !isSeen(tilted.dir, tilted.fovHeight)) {
+        return tilted;
       }
     }
     return undefined;
+  }
+
+  /**
+   * A surface seen at a grazing angle is sampled sparsely along its slope, and
+   * not at all below facing 0.15, so straight-on captures leave it holey. Turns
+   * the window's straight capture towards the mean normal of its need.
+   */
+  private tilt(
+    straight: CaptureRequest,
+    pixels: { i: number }[],
+    analysis: Analysis,
+  ): CaptureRequest | undefined {
+    const maxTilt = (this.options.maxTiltDeg * Math.PI) / 180;
+    if (maxTilt <= 0) return undefined;
+    let sum: Vec3 = { x: 0, y: 0, z: 0 };
+    let count = 0;
+    for (const p of pixels) {
+      const n = decodeScoreNormal(analysis.normal[p.i]);
+      if (n == null) continue;
+      sum = v3.add(sum, n);
+      count++;
+    }
+    if (count < this.options.minNeedPixels) return undefined;
+    const mean = v3.scale(sum, 1 / count);
+    if (v3.len(mean) < MIN_NORMAL_AGREEMENT) return undefined;
+    const towards = v3.scale(v3.normalize(mean), -1);
+    const facing = v3.dot(straight.dir, towards);
+    if (facing <= 0 || facing >= TILT_BELOW_FACING) return undefined;
+    const axis = v3.cross(straight.dir, towards);
+    if (v3.len(axis) < 1e-6) return undefined;
+    const dir = v3.normalize(
+      v3.rotate(
+        straight.dir,
+        v3.normalize(axis),
+        Math.min(Math.acos(facing), maxTilt),
+      ),
+    );
+    return {
+      ...straight,
+      kind: 'tilted',
+      dir,
+      up: orthogonalUp(dir, straight.up),
+    };
   }
 }

@@ -11,7 +11,12 @@ import {
 } from './captures';
 import { loadConfig } from './config';
 import { type Box3, sphereOf, v3 } from './math';
-import { type Analysis, analyse, CapturePlanner } from './planner';
+import {
+  type Analysis,
+  analyse,
+  CapturePlanner,
+  defaultPlannerOptions,
+} from './planner';
 import {
   boxContains,
   type CloudStats,
@@ -578,6 +583,12 @@ function bindToolbar(): void {
   document
     .getElementById('flush')
     ?.addEventListener('click', () => flush('flush button'));
+  const tilt = document.getElementById('tilt') as HTMLInputElement;
+  tilt.addEventListener('change', () => {
+    state.planner.options.maxTiltDeg = tilt.checked
+      ? defaultPlannerOptions.maxTiltDeg
+      : 0;
+  });
   const reference = document.getElementById('reference') as HTMLInputElement;
   reference.addEventListener('change', () => {
     state.reference = reference.checked;

@@ -91,7 +91,10 @@ export interface View {
 export interface Score {
   width: number;
   height: number;
-  /** Per pixel: covered (0 or 1), detail deficit, view depth, unused. */
+  /**
+   * Per pixel: covered (0 or 1), detail deficit, view depth, and the surfel's
+   * normal as 0 (none) or 1 + two 11-bit octahedral halves.
+   */
   data: Float32Array;
 }
 
