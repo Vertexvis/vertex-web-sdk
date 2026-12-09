@@ -207,7 +207,7 @@ export class SurfelCloud {
     this.capUniform = uniform(144);
     this.viewUniform = uniform(176);
     this.scoreUniform = uniform(176);
-    this.maintUniform = uniform(16);
+    this.maintUniform = uniform(128);
     this.statsReadback = device.createBuffer({
       size: CTRL_WORDS * 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -284,6 +284,8 @@ export class SurfelCloud {
         buf(1, C, 'storage'),
         buf(2, C, 'storage'),
         buf(3, C, 'storage'),
+        buf(4, C, 'read-only-storage'),
+        buf(5, C, 'read-only-storage'),
       ],
     });
     const maintModule = device.createShaderModule({ code: maintenanceShader });
@@ -299,6 +301,8 @@ export class SurfelCloud {
         { binding: 1, resource: { buffer: this.flags } },
         { binding: 2, resource: { buffer: this.freeList } },
         { binding: 3, resource: { buffer: this.ctrl } },
+        { binding: 4, resource: { buffer: this.pos } },
+        { binding: 5, resource: { buffer: this.nrm } },
       ],
     });
 
@@ -521,13 +525,39 @@ export class SurfelCloud {
     device.queue.submit([encoder.finish()]);
   }
 
-  /** Removes covered surfels and those not confirmed in `maxAge` captures. */
-  public evict(maxAge: number, evictCovered: boolean): void {
-    this.device.queue.writeBuffer(
-      this.maintUniform,
-      0,
-      new Uint32Array([this.captureId, maxAge, evictCovered ? 1 : 0, 0]),
-    );
+  /**
+   * Removes covered surfels and those not confirmed in `maxAge` captures,
+   * except, given a `view`, those the display would draw on screen.
+   */
+  public evict(
+    maxAge: number,
+    evictCovered: boolean,
+    view?: View,
+    aspect = 1,
+  ): void {
+    const data = new ArrayBuffer(128);
+    const f = new Float32Array(data);
+    new Uint32Array(data, 0, 4).set([
+      this.captureId,
+      maxAge,
+      evictCovered ? 1 : 0,
+      view != null && this.box != null ? 1 : 0,
+    ]);
+    if (view != null && this.box != null) {
+      const fov = (view.fovY * Math.PI) / 180;
+      const viewProj = mat4Multiply(
+        mat4Perspective(fov, aspect, view.near, view.far),
+        mat4LookAt(view.position, view.lookAt, view.up),
+      );
+      f.set(viewProj, 4);
+      f.set(
+        [view.position.x, view.position.y, view.position.z, this.tuning.cull],
+        20,
+      );
+      const { origin, cell } = this.box;
+      f.set([origin.x, origin.y, origin.z, 0, cell.x, cell.y, cell.z, 0], 24);
+    }
+    this.device.queue.writeBuffer(this.maintUniform, 0, data);
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     pass.setBindGroup(0, this.maintBindGroup);

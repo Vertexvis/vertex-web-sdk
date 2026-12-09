@@ -49,7 +49,7 @@ Each capture is fused in four GPU passes:
 - **Settle.** Free-list and draw-count bookkeeping.
 - **Carve.** Every surfel that projects into the capture where it shows background is removed. One clearly in front of the observed surface, or one whose centre lies on a smooth observed surface while its normal is more than 45° off that surface's, loses confidence and is removed when it runs out. The second kind sticks out through the surface; association never matches it, because the normals disagree, and it hides behind correct surfels in the index map.
 
-When the cloud is full, covered surfels are evicted first, then those not confirmed by the most recent captures.
+When the cloud is full, covered surfels are evicted first, then those not confirmed by the most recent captures, skipping any the display would draw on screen (inside the view frustum and facing the eye). A surfel is marked covered only once its finer replacement is inserted.
 
 ### Surfel record
 
@@ -118,6 +118,7 @@ On the public example scene (platprod), in headless Chrome 157 on SwiftShader We
 - **Display:** about 150 to 230 ms per frame at 700 × 365 for 300 k surfels. This is CPU rasterisation, so it says nothing about a GPU. Drawing one non-instanced triangle list instead of one instance per surfel cut it from 3.8 s.
 
 - **Screen-door surfaces** (fixed): surfaces seen at an angle in a capture had regular gaps, because discs were sized for at most 2.5 times the capture pixel while samples on a slope are spaced pitch / facing apart, and because neighbours on slopes steeper than facing 0.24 were taken for depth edges (no normal, small camera-facing disc). Noisy per-capture normals also speckled the headlight shading. With elliptical surfels, the slope-aware continuity test and averaged normals, at 1400 × 730 with a 2 M cloud: the default view's need fell from 33.8% to 9.5% and a 4× close-up's from 27.6% (planner stuck) to 1.1%, with no coarse pixels left; the rear wing's slits and the tyres' speckle are gone.
+- **Surfaces thinning while converging** (fixed): once the cloud was full, eviction tightened every 500 ms to "not confirmed in the last 8 captures". A focus capture confirms only its own window, so that removed most of what was on screen at once, and the planner, having already tried those regions, did not recapture them. After a flush with a 500 k cloud, live surfels fell from 496 k to 255 k and it converged with 306 k. With on-screen surfels protected it converges with 498 k and no drop. In a wheel close-up with a full 1 M cloud, isolated hole pixels on a magenta background fell from 502 to 233 (143 with a 4 M cloud that never fills), and convergence took 58 captures in 36 s instead of about 64 in 44 s.
 
 Not measured yet: frame time, capture rate and fusion cost on real GPUs; image quality against the server's perspective frame (there is only the visual inset, no pixel metric); interiors; scene changes beyond the flush-on-change rule.
 

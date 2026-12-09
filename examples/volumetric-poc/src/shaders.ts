@@ -439,14 +439,17 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       atomicAdd(&ctrl.confirmed, 1u);
       return;
     }
-    // A finer sample: keep the coarse surfel as backing, drawn behind.
-    mflags[best] = m | COVERED;
-    atomicAdd(&ctrl.coveredMarked, 1u);
   }
 
   if (facing < 0.15) { return; }
   let slot = allocate();
   if (slot == NONE) { return; }
+  if (best != NONE) {
+    // A finer sample: keep the coarse surfel as backing, drawn behind. Only
+    // once the finer one exists, since eviction removes covered surfels first.
+    mflags[best] = mflags[best] | COVERED;
+    atomicAdd(&ctrl.coveredMarked, 1u);
+  }
   pos[slot] = encodePos(P, cap.box);
   nrm[slot] = encodeNormal(n);
   col[slot] = pack4x8unorm(colour);
@@ -555,13 +558,29 @@ struct Params {
   captureId: u32,
   maxAge: u32,
   evictCovered: u32,
-  _p: u32,
+  protectView: u32,
+  viewProj: mat4x4f,
+  eye: vec3f,
+  cull: f32,
+  box: Box,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> mflags: array<u32>;
 @group(0) @binding(2) var<storage, read_write> freeList: array<u32>;
 @group(0) @binding(3) var<storage, read_write> ctrl: Ctrl;
+@group(0) @binding(4) var<storage, read> pos: array<vec2u>;
+@group(0) @binding(5) var<storage, read> nrm: array<u32>;
+
+// Inside the user's frustum and facing the eye as the display draws it.
+// Captures confirm only what they cover, so on-screen surfels age too.
+fn onScreen(s: u32, m: u32) -> bool {
+  let w = decodePos(pos[s], params.box);
+  let c = params.viewProj * vec4f(w, 1.0);
+  if (c.w <= 0.0 || any(abs(c.xy) > vec2f(c.w))) { return false; }
+  if ((m & NORMAL_OK) == 0u) { return true; }
+  return dot(decodeNormal(nrm[s]), normalize(params.eye - w)) >= params.cull;
+}
 
 @compute @workgroup_size(256)
 fn stats(@builtin(global_invocation_id) gid: vec3u) {
@@ -581,7 +600,9 @@ fn evict(@builtin(global_invocation_id) gid: vec3u) {
   if ((m & ALIVE) == 0u) { return; }
   let age = (params.captureId - (m & 0xFFFFu)) & 0xFFFFu;
   let covered = (m & COVERED) != 0u;
-  if ((params.evictCovered != 0u && covered) || age > params.maxAge) {
+  let stale =
+    age > params.maxAge && (params.protectView == 0u || !onScreen(s, m));
+  if ((params.evictCovered != 0u && covered) || stale) {
     mflags[s] = 0u;
     let k = atomicAdd(&ctrl.freeCount, 1u);
     if (k < ctrl.capacity) { freeList[k] = s; }

@@ -421,9 +421,16 @@ async function maintain(): Promise<void> {
     stats.highWater >= cloud.capacity * 0.98 &&
     stats.freeCount < cloud.capacity * 0.02;
   if (full) {
-    // Covered (superseded) surfels go first, then the least recently seen.
+    // Covered (superseded) surfels go first, then the least recently seen
+    // among those off screen: the planner treats on-screen regions it has
+    // already captured as done, so it would not replace them.
     const maxAge = [0xffff, 64, 32, 16, 8][Math.min(state.evictStage, 4)];
-    cloud.evict(maxAge, true);
+    const { bounds, controller } = state;
+    const view =
+      controller.camera != null && bounds != null
+        ? viewFor(controller.camera, bounds)
+        : undefined;
+    cloud.evict(maxAge, true, view, aspect());
     state.evictStage++;
   } else if (stats.freeCount > cloud.capacity * 0.1) {
     state.evictStage = 0;
