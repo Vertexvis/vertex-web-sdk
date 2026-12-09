@@ -507,7 +507,7 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
   if (valid < 4u) { return; }
   let v = unpack2x16float(rc[s]);
   let tol = max(2.0 * v.x * stretchOf(m), 3.0 * pixelWorld()) + 4.0 * depthQuantum();
-  if (f.z * cap.range < nearest - tol) {
+  if (f.z * cap.range < nearest - tol || crossesSurface(s, m, w, f, v.x)) {
     let c = v.y - 0.4;
     if (c <= 0.0) {
       kill(s);
@@ -515,6 +515,35 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
       rc[s] = pack2x16float(vec2f(v.x, c));
     }
   }
+}
+
+// A surfel whose centre lies on a smooth observed surface but whose normal is
+// more than 45 degrees off that surface's sticks out through it. Association
+// never matches it (normals disagree) and it hides behind correct surfels in
+// the index map, so nothing else would remove it. Surfels facing the other
+// way are the far side of a thin part.
+fn crossesSurface(s: u32, m: u32, w: vec3f, f: vec3f, radius: f32) -> bool {
+  if ((m & NORMAL_OK) == 0u) { return false; }
+  let q = vec2i(floor(frameToRaster(f.xy)));
+  let d = depthAt(q);
+  if (d == NO_DEPTH) { return false; }
+  let P = unproject(vec2u(q), d);
+  let pf = pixelWorld();
+  let limit = 4.0 * pf + 3.0 * depthQuantum();
+  let steep = 12.0 * pf + 3.0 * depthQuantum();
+  let l = neighbour(q + vec2i(-1, 0), P);
+  let r = neighbour(q + vec2i(1, 0), P);
+  let u = neighbour(q + vec2i(0, -1), P);
+  let b = neighbour(q + vec2i(0, 1), P);
+  if (!smoothAxis(l, r, limit, steep) || !smoothAxis(u, b, limit, steep)) { return false; }
+  let c = cross(tangent(l, r, P, limit, steep).t, tangent(u, b, P, limit, steep).t);
+  if (dot(c, c) <= 0.0) { return false; }
+  var observed = normalize(c);
+  if (dot(observed, cap.dir) > 0.0) { observed = -observed; }
+  if (-dot(observed, cap.dir) < 0.3) { return false; }
+  if (abs(dot(w - P, observed)) > max(radius, 2.0 * pf) + 4.0 * depthQuantum()) { return false; }
+  let agree = dot(decodeNormal(nrm[s]), observed);
+  return agree < 0.7 && agree > -0.5;
 }
 `;
 
