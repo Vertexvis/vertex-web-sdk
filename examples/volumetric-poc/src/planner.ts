@@ -60,6 +60,8 @@ const MIN_NORMAL_AGREEMENT = 0.5;
 const HOLE_REACH = 6;
 /** Captures whose depth images are kept to tell gaps from holes. */
 const MAX_SEEN = 16;
+/** Retries of one view after eviction made room for dropped surfels. */
+const MAX_REFILLS = 3;
 /** Steps along a view ray through the scene's bounds when testing for a gap. */
 const GAP_STEPS = 384;
 
@@ -261,6 +263,7 @@ export class CapturePlanner {
   private stalled = 0;
   private tried: Tried[] = [];
   private triedFor?: UserCamera;
+  private refills = 0;
   private lastEmptyRebootstrap = -Infinity;
 
   public get bootstrapping(): boolean {
@@ -274,6 +277,22 @@ export class CapturePlanner {
     this.triedFor = undefined;
     this.bestNeed = Infinity;
     this.stalled = 0;
+    this.refills = 0;
+  }
+
+  /**
+   * Tries the view again after the cloud dropped surfels for want of space
+   * and eviction has since made room: the captures that stalled may have
+   * stalled only because their surfels were dropped. Bounded per view, since
+   * a view needing more surfels than the cloud holds never converges.
+   */
+  public retryAfterEviction(): boolean {
+    if (this.refills >= MAX_REFILLS) return false;
+    this.refills++;
+    this.tried = [];
+    this.bestNeed = Infinity;
+    this.stalled = 0;
+    return true;
   }
 
   /** Puts back a start-up capture that failed; the cloud's base needs it. */
@@ -524,6 +543,7 @@ export class CapturePlanner {
     this.triedFor = view;
     this.bestNeed = Infinity;
     this.stalled = 0;
+    this.refills = 0;
   }
 
   private focusRequest(context: PlanContext): CaptureRequest | undefined {

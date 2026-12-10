@@ -104,7 +104,13 @@ const state = {
   analysis: undefined as Analysis | undefined,
   stats: undefined as CloudStats | undefined,
   prevStats: undefined as CloudStats | undefined,
-  evictStage: 0,
+  /** Captures fused, and how many had been when stats were last read. */
+  fused: 0,
+  fusedAtStats: 0,
+  /** Surfels a capture asks to insert, averaged over recent captures. */
+  insertDemand: 0,
+  /** The cloud's dropped count when the planner last retried the view. */
+  droppedAtRetry: 0,
   records: [] as CaptureRecord[],
   lastCapture: undefined as (Capture & { camera: CaptureCameras }) | undefined,
   lastFailure: undefined as string | undefined,
@@ -171,6 +177,7 @@ function flush(reason: string, have?: Capture): void {
   if (state.flushLog.length > 20) state.flushLog.shift();
   cloud.reset(quantBoxFor(bounds));
   state.planner.reset();
+  state.droppedAtRetry = 0;
   const camera = state.controller.camera;
   state.planner.queueOverviews(
     bounds,
@@ -189,7 +196,7 @@ function flush(reason: string, have?: Capture): void {
     );
   }
   state.analysis = undefined;
-  state.evictStage = 0;
+  state.insertDemand = 0;
   console.info(`Cloud flushed: ${reason}`);
 }
 
@@ -372,8 +379,11 @@ function ingestCapture(capture: Capture, view: UserCamera): void {
   }
   state.latencyEma =
     state.latencyEma * 0.7 + (capture.receivedAt - capture.sentAt) * 0.3;
+  makeRoom();
+  state.fused++;
   cloud.fuse(capture, capture.request.stride, {
     lit: state.lit,
+    coarse: capture.request.kind === 'overview',
     texelOffset: state.texelOffset,
     match: state.matchView
       ? {
@@ -475,19 +485,47 @@ async function maintain(): Promise<void> {
   }
   state.prevStats = state.stats;
   state.stats = stats;
-  const full =
-    stats.highWater >= cloud.capacity * 0.98 &&
-    stats.freeCount < cloud.capacity * 0.02;
-  if (full) {
-    // Covered (superseded) surfels go first, then the least recently seen
-    // among those off screen: the planner treats on-screen regions it has
-    // already captured as done, so it would not replace them.
-    const maxAge = [0xffff, 64, 32, 16, 8][Math.min(state.evictStage, 4)];
-    cloud.evict(maxAge, true, view, aspect());
-    state.evictStage++;
-  } else if (stats.freeCount > cloud.capacity * 0.1) {
-    state.evictStage = 0;
+  const prev = state.prevStats;
+  const fused = state.fused - state.fusedAtStats;
+  state.fusedAtStats = state.fused;
+  if (prev != null && fused > 0 && stats.inserted >= prev.inserted) {
+    const asked =
+      (stats.inserted - prev.inserted + stats.dropped - prev.dropped) / fused;
+    state.insertDemand = Math.max(asked, state.insertDemand * 0.7);
   }
+  // Captures dropped surfels for want of room, and the planner gave up on
+  // what they would have filled; eviction makes room before the next one.
+  if (
+    stats.dropped > state.droppedAtRetry &&
+    state.planner.lastReason.startsWith('converged (') &&
+    state.planner.retryAfterEviction()
+  ) {
+    state.droppedAtRetry = stats.dropped;
+  }
+}
+
+/**
+ * Before a capture is fused, frees room for as many surfels as recent
+ * captures asked to insert, if the cloud has less.
+ */
+function makeRoom(): void {
+  const { cloud, bounds, controller, stats } = state;
+  if (cloud == null || stats == null) return;
+  const room = Math.min(
+    cloud.capacity * 0.5,
+    Math.max(cloud.capacity * 0.05, state.insertDemand * 1.25),
+  );
+  // The stats lag behind the captures since, so near full the GPU decides.
+  if (stats.highWater + 2 * room < cloud.capacity) return;
+  cloud.evict(Math.round(room), {
+    view:
+      controller.camera != null && bounds != null
+        ? viewFor(controller.camera, bounds)
+        : undefined,
+    width: canvas.width,
+    height: canvas.height,
+    keepCoarse: true,
+  });
 }
 
 function resizeCanvas(): void {

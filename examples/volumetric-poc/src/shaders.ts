@@ -7,6 +7,8 @@ const common = /* wgsl */ `
 const ALIVE: u32 = 0x10000u;
 const COVERED: u32 = 0x20000u;
 const NORMAL_OK: u32 = 0x40000u;
+// Inserted by an overview: part of the coarse layer evicted detail falls back to.
+const COARSE: u32 = 0x80000u;
 const NONE: u32 = 0xFFFFFFFFu;
 const NO_DEPTH: u32 = 0xFFFFu;
 const QMAX: f32 = 2097151.0;
@@ -69,9 +71,9 @@ fn decodeNormal(e: u32) -> vec3f {
 
 const PI: f32 = 3.14159265;
 // Surfels sampled at a grazing angle are ellipses, stretched along the slope.
-// Flag bits 19..26 hold the major axis angle in the tangent basis, [0, pi);
+// Flag bits 20..26 hold the major axis angle in the tangent basis, [0, pi);
 // bits 27..31 hold the major / minor radius ratio as 1 + k / 5.
-const SHAPE_MASK: u32 = 0xFFF80000u;
+const SHAPE_MASK: u32 = 0xFFF00000u;
 const MAX_STRETCH: f32 = 7.2;
 
 struct Basis {
@@ -88,9 +90,9 @@ fn tangentBasis(n: vec3f) -> Basis {
 }
 
 fn encodeShape(angle: f32, stretch: f32) -> u32 {
-  let a = u32(clamp(round(angle / PI * 256.0), 0.0, 256.0)) & 0xFFu;
+  let a = u32(clamp(round(angle / PI * 128.0), 0.0, 128.0)) & 0x7Fu;
   let k = u32(clamp(ceil((stretch - 1.0) * 5.0 - 0.01), 0.0, 31.0));
-  return (a << 19u) | (k << 27u);
+  return (a << 20u) | (k << 27u);
 }
 
 fn stretchOf(m: u32) -> f32 {
@@ -98,7 +100,7 @@ fn stretchOf(m: u32) -> f32 {
 }
 
 fn angleOf(m: u32) -> f32 {
-  return f32((m >> 19u) & 0xFFu) / 256.0 * PI;
+  return f32((m >> 20u) & 0x7Fu) / 128.0 * PI;
 }
 
 // World axes of a surfel's ellipse: t1 along the major radius, t2 the minor.
@@ -143,6 +145,8 @@ struct Cap {
   // The user's eye and the angle one display pixel subtends; 0 for no view.
   eye: vec3f,
   viewPixelAngle: f32,
+  // Whether the capture is an overview, whose surfels form the coarse layer.
+  coarse: u32,
 }
 
 @group(0) @binding(0) var<uniform> cap: Cap;
@@ -650,7 +654,8 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   nrm[slot] = encodeNormal(n);
   col[slot] = pack4x8unorm(vec4f(colour, quality));
   rc[slot] = pack2x16float(vec2f(rNew, conf));
-  mflags[slot] = ALIVE | select(0u, NORMAL_OK, normalOk) | shape | (cap.captureId & 0xFFFFu);
+  mflags[slot] = ALIVE | select(0u, NORMAL_OK, normalOk) | select(0u, COARSE, cap.coarse != 0u)
+    | shape | (cap.captureId & 0xFFFFu);
   atomicAdd(&ctrl.inserted, 1u);
 }
 
@@ -752,8 +757,10 @@ ${common}
 
 struct Params {
   captureId: u32,
-  maxAge: u32,
-  evictCovered: u32,
+  // Free slots eviction makes room for, counting those already free.
+  room: u32,
+  // Whether the overviews' coarse layer is kept.
+  keepCoarse: u32,
   protectView: u32,
   viewProj: mat4x4f,
   eye: vec3f,
@@ -761,6 +768,8 @@ struct Params {
   box: Box,
   // Angle one display pixel subtends in the user's view.
   pixelAngle: f32,
+  // Tag the latest visibility pass gave the surfels the user can see.
+  visibleTag: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -770,6 +779,29 @@ struct Params {
 @group(0) @binding(4) var<storage, read> pos: array<vec2u>;
 @group(0) @binding(5) var<storage, read> nrm: array<u32>;
 @group(0) @binding(6) var<storage, read> rc: array<u32>;
+@group(0) @binding(7) var<storage, read> visible: array<u32>;
+// Surfels per eviction rank, then the lowest rank this eviction removes.
+@group(0) @binding(8) var<storage, read_write> ranks: array<atomic<u32>>;
+
+const RANKS: u32 = 66u;
+
+// Order of eviction, highest first; 0 is kept. The coarse layer stays, so a
+// region whose detail goes falls back to it instead of vanishing: an empty
+// region does not show as a hole, so the planner would not capture it again.
+// What the user sees stays too, as the planner treats regions it has
+// captured for this view as done, unless it is finer than the view shows and
+// nothing else is left. Covered surfels go first, then the rest, hidden or
+// off screen, by how long ago a capture last confirmed them.
+fn evictRank(s: u32, m: u32) -> u32 {
+  if (params.keepCoarse != 0u && (m & COARSE) != 0u) { return 0u; }
+  if (params.protectView != 0u && visible[s] == params.visibleTag) {
+    let dist = distance(params.eye, decodePos(pos[s], params.box));
+    return select(0u, 1u, unpack2x16float(rc[s]).x < 0.5 * 0.71 * params.pixelAngle * dist);
+  }
+  if ((m & COVERED) != 0u) { return RANKS - 1u; }
+  let age = (params.captureId - (m & 0xFFFFu)) & 0xFFFFu;
+  return 2u + min(age, RANKS - 4u);
+}
 
 // Inside the user's frustum and facing the eye as the display draws it.
 // Captures confirm only what they cover, so on-screen surfels age too.
@@ -800,16 +832,45 @@ fn stats(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 @compute @workgroup_size(256)
+fn rankEvictable(@builtin(global_invocation_id) gid: vec3u) {
+  let s = gid.x;
+  if (s >= min(atomicLoad(&ctrl.highWater), ctrl.capacity)) { return; }
+  let m = mflags[s];
+  if ((m & ALIVE) == 0u) { return; }
+  let r = evictRank(s, m);
+  if (r != 0u) { atomicAdd(&ranks[r], 1u); }
+}
+
+// Picks the highest ranks that together free \`room\` slots, or every rank
+// but 0 when they cannot.
+@compute @workgroup_size(1)
+fn chooseCut() {
+  let free = ctrl.capacity - min(atomicLoad(&ctrl.highWater), ctrl.capacity)
+    + min(atomicLoad(&ctrl.freeCount), ctrl.capacity);
+  var cut = RANKS;
+  if (params.room > free) {
+    let need = params.room - free;
+    var sum = 0u;
+    cut = 1u;
+    for (var r = RANKS - 1u; r >= 1u; r--) {
+      sum += atomicLoad(&ranks[r]);
+      if (sum >= need) {
+        cut = r;
+        break;
+      }
+    }
+  }
+  atomicStore(&ranks[RANKS], cut);
+}
+
+@compute @workgroup_size(256)
 fn evict(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
   if (s >= min(atomicLoad(&ctrl.highWater), ctrl.capacity)) { return; }
   let m = mflags[s];
   if ((m & ALIVE) == 0u) { return; }
-  let age = (params.captureId - (m & 0xFFFFu)) & 0xFFFFu;
-  let covered = (m & COVERED) != 0u;
-  let stale =
-    age > params.maxAge && (params.protectView == 0u || !onScreen(s, m));
-  if ((params.evictCovered != 0u && covered) || stale) {
+  let r = evictRank(s, m);
+  if (r != 0u && r >= atomicLoad(&ranks[RANKS])) {
     mflags[s] = 0u;
     let k = atomicAdd(&ctrl.freeCount, 1u);
     if (k < ctrl.capacity) { freeList[k] = s; }
@@ -985,7 +1046,7 @@ struct Level {
   build: u32,
   capacity: u32,
   maxOut: u32,
-  _p: u32,
+  visibleTag: u32,
 }
 
 @group(0) @binding(0) var<uniform> lv: Level;
@@ -1002,6 +1063,7 @@ struct Level {
 @group(0) @binding(11) var<storage, read_write> outRc: array<u32>;
 @group(0) @binding(12) var<storage, read_write> outFlags: array<u32>;
 @group(0) @binding(13) var<storage, read_write> outIndirect: array<u32, 4>;
+@group(0) @binding(14) var<storage, read_write> visible: array<u32>;
 
 fn pixels() -> u32 {
   return lv.width * lv.height;
@@ -1062,6 +1124,33 @@ fn nearest(@builtin(global_invocation_id) gid: vec3u) {
   atomicMax(&acc[nearestWord(i)], 0xFFFFFFFFu - bitcast<u32>(q.z));
 }
 
+// Within this of the nearest centre in its pixel, a surfel lies on the
+// surface the user sees there: on a slope the centres across one pixel span
+// its width over the slope in depth.
+fn surfaceTolerance(near: f32, facing: f32, rcv: vec2f, m: u32) -> f32 {
+  let px = lv.pixelAngle * near;
+  return px * (1.0 + sqrt(1.0 - facing * facing) / facing) + 2.0 * rcv.x * stretchOf(m);
+}
+
+@compute @workgroup_size(256)
+fn visibility(@builtin(global_invocation_id) gid: vec3u) {
+  let s = gid.x;
+  if (s >= lv.capacity) { return; }
+  let m = mflags[s];
+  if ((m & ALIVE) == 0u) { return; }
+  let w = decodePos(pos[s], lv.box);
+  if (!drawn(s, m, w)) { return; }
+  let q = project(w);
+  let i = pixelIndex(q);
+  if (i == NONE) { return; }
+  let v = normalize(lv.eye - w);
+  let n = select(v, decodeNormal(nrm[s]), (m & NORMAL_OK) != 0u);
+  let near = nearestDepth(i);
+  if (q.z - near <= surfaceTolerance(near, clamp(dot(n, v), 0.15, 1.0), unpack2x16float(rc[s]), m)) {
+    visible[s] = lv.visibleTag;
+  }
+}
+
 @compute @workgroup_size(256)
 fn gather(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
@@ -1079,13 +1168,9 @@ fn gather(@builtin(global_invocation_id) gid: vec3u) {
   if (i == NONE) { return; }
   let v = (lv.eye - w) / dist;
   let n = select(v, decodeNormal(nrm[s]), (m & NORMAL_OK) != 0u);
-  // Only the surface nearest the eye in this pixel: on a slope the centres
-  // across one pixel span its width over the slope in depth.
-  let facing = clamp(dot(n, v), 0.15, 1.0);
+  // Only the surface nearest the eye in this pixel.
   let near = nearestDepth(i);
-  let px = lv.pixelAngle * near;
-  let tol = px * (1.0 + sqrt(1.0 - facing * facing) / facing) + 2.0 * rcv.x * stretchOf(m);
-  if (q.z - near > tol) { return; }
+  if (q.z - near > surfaceTolerance(near, clamp(dot(n, v), 0.15, 1.0), rcv, m)) { return; }
   // Weighted by area, as a box filter over the pixel.
   let weight = u32(clamp(round(size * size * 1024.0), 1.0, 256.0));
   let c = vec3u(round(unpack4x8unorm(col[s]).rgb * 255.0)) * weight;
@@ -1098,7 +1183,7 @@ fn gather(@builtin(global_invocation_id) gid: vec3u) {
   atomicAdd(&acc[b + 4u], bitcast<u32>(ni.x));
   atomicAdd(&acc[b + 5u], bitcast<u32>(ni.y));
   atomicAdd(&acc[b + 6u], bitcast<u32>(ni.z));
-  atomicAdd(&acc[b + 7u], u32(round((q.z - near) / px * 16.0)) * weight);
+  atomicAdd(&acc[b + 7u], u32(round((q.z - near) / (lv.pixelAngle * near) * 16.0)) * weight);
   absorbed[s] = absorbedTag(lv.build, m);
   atomicAdd(&acc[countWord() + 1u], 1u);
 }

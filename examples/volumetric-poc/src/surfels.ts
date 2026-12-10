@@ -48,6 +48,19 @@ export type CloudStats = Record<keyof typeof CTRL, number> & {
   absorbed: number;
 };
 
+export interface EvictOptions {
+  /** The user's view, whose visible surfels are kept. */
+  view?: View;
+  /** The view's size in display pixels. */
+  width?: number;
+  height?: number;
+  /** Keeps the surfels overviews inserted, the coarse layer. */
+  keepCoarse?: boolean;
+}
+
+/** Eviction ranks in the maintenance shader, `RANKS`. */
+const EVICT_RANKS = 66;
+
 /** Words per display pixel in the view level's accumulator, then 1 each. */
 const LEVEL_PIXEL_WORDS = 8;
 
@@ -64,6 +77,7 @@ interface ViewLevelTargets {
   none: GPUBuffer;
   indirect: GPUBuffer;
   nearest: GPUBindGroup;
+  visibility: GPUBindGroup;
   gather: GPUBindGroup;
   emit: GPUBindGroup;
   display: GPUBindGroup;
@@ -140,6 +154,8 @@ export interface FuseOptions {
    * angle one display pixel subtends. Left out, every sample is kept.
    */
   match?: { eye: Vec3; pixelAngle: number };
+  /** Marks the surfels it inserts as the coarse layer (overviews). */
+  coarse?: boolean;
 }
 
 interface CaptureTargets {
@@ -187,6 +203,11 @@ export class SurfelCloud {
   private readonly flags: GPUBuffer;
   /** Per slot, the tag of the view level build that drew it instead. */
   private readonly absorbed: GPUBuffer;
+  /** Per slot, the tag of the latest visibility pass that found it in view. */
+  private readonly visible: GPUBuffer;
+  private visibleTag = 0;
+  /** Surfels per eviction rank, then the lowest rank an eviction removes. */
+  private readonly ranks: GPUBuffer;
   private readonly freeList: GPUBuffer;
   private readonly ctrl: GPUBuffer;
   private readonly indirect: GPUBuffer;
@@ -205,6 +226,8 @@ export class SurfelCloud {
   private readonly settle: GPUComputePipeline;
   private readonly carve: GPUComputePipeline;
   private readonly statsPipeline: GPUComputePipeline;
+  private readonly rankPipeline: GPUComputePipeline;
+  private readonly cutPipeline: GPUComputePipeline;
   private readonly evictPipeline: GPUComputePipeline;
   private readonly maintBindGroup: GPUBindGroup;
   private readonly cloudPipeline: GPURenderPipeline;
@@ -214,11 +237,13 @@ export class SurfelCloud {
   private readonly cloudLayout: GPUBindGroupLayout;
   private readonly levelLayouts: {
     nearest: GPUBindGroupLayout;
+    visibility: GPUBindGroupLayout;
     gather: GPUBindGroupLayout;
     emit: GPUBindGroupLayout;
   };
   private readonly levelPipelines: {
     nearest: GPUComputePipeline;
+    visibility: GPUComputePipeline;
     gather: GPUComputePipeline;
     emit: GPUComputePipeline;
     finish: GPUComputePipeline;
@@ -257,6 +282,8 @@ export class SurfelCloud {
     this.rc = storage(capacity * 4);
     this.flags = storage(capacity * 4);
     this.absorbed = storage(capacity * 4);
+    this.visible = storage(capacity * 4);
+    this.ranks = storage(EVICT_RANKS * 4 + 4);
     this.freeList = storage(capacity * 4);
     this.ctrl = storage(CTRL_WORDS * 4, GPUBufferUsage.COPY_SRC);
     this.indirect = storage(16, GPUBufferUsage.INDIRECT);
@@ -265,7 +292,7 @@ export class SurfelCloud {
         size: bytes,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-    this.capUniform = uniform(160);
+    this.capUniform = uniform(176);
     this.viewUniform = uniform(192);
     this.scoreUniform = uniform(192);
     this.maintUniform = uniform(144);
@@ -350,6 +377,8 @@ export class SurfelCloud {
         buf(4, C, 'read-only-storage'),
         buf(5, C, 'read-only-storage'),
         buf(6, C, 'read-only-storage'),
+        buf(7, C, 'read-only-storage'),
+        buf(8, C, 'storage'),
       ],
     });
     const maintModule = device.createShaderModule({ code: maintenanceShader });
@@ -357,6 +386,12 @@ export class SurfelCloud {
       bindGroupLayouts: [maintLayout],
     });
     this.statsPipeline = compute(maintModule, maintPipelineLayout, 'stats');
+    this.rankPipeline = compute(
+      maintModule,
+      maintPipelineLayout,
+      'rankEvictable',
+    );
+    this.cutPipeline = compute(maintModule, maintPipelineLayout, 'chooseCut');
     this.evictPipeline = compute(maintModule, maintPipelineLayout, 'evict');
     this.maintBindGroup = device.createBindGroup({
       layout: maintLayout,
@@ -368,6 +403,8 @@ export class SurfelCloud {
         { binding: 4, resource: { buffer: this.pos } },
         { binding: 5, resource: { buffer: this.nrm } },
         { binding: 6, resource: { buffer: this.rc } },
+        { binding: 7, resource: { buffer: this.visible } },
+        { binding: 8, resource: { buffer: this.ranks } },
       ],
     });
 
@@ -432,6 +469,7 @@ export class SurfelCloud {
       });
     this.levelLayouts = {
       nearest: levelLayout([1, 2, 5, 7]),
+      visibility: levelLayout([1, 2, 4, 5, 7, 14]),
       gather: levelLayout([1, 2, 3, 4, 5, 6, 7]),
       emit: levelLayout([7, 8, 9, 10, 11, 12, 13]),
     };
@@ -447,6 +485,7 @@ export class SurfelCloud {
       );
     this.levelPipelines = {
       nearest: levelPipeline(this.levelLayouts.nearest, 'nearest'),
+      visibility: levelPipeline(this.levelLayouts.visibility, 'visibility'),
       gather: levelPipeline(this.levelLayouts.gather, 'gather'),
       emit: levelPipeline(this.levelLayouts.emit, 'emit'),
       finish: levelPipeline(this.levelLayouts.emit, 'finish'),
@@ -552,7 +591,7 @@ export class SurfelCloud {
     );
 
     const footprint = (2 * capture.halfH) / capture.frameHeight;
-    const uniform = new ArrayBuffer(160);
+    const uniform = new ArrayBuffer(176);
     const f = new Float32Array(uniform);
     const u = new Uint32Array(uniform);
     // One row per vec4 of the WGSL Cap struct.
@@ -575,6 +614,7 @@ export class SurfelCloud {
     if (match != null) {
       f.set([match.eye.x, match.eye.y, match.eye.z, match.pixelAngle], 36);
     }
+    u[40] = options.coarse === true ? 1 : 0;
     device.queue.writeBuffer(this.capUniform, 0, uniform);
 
     const encoder = device.createCommandEncoder();
@@ -618,19 +658,42 @@ export class SurfelCloud {
   }
 
   /**
-   * Removes covered surfels and those not confirmed in `maxAge` captures,
-   * except, given a `view`, those the display would draw on screen.
+   * Evicts surfels until `room` slots are free, if the cloud has fewer: covered
+   * surfels first, then those the user cannot see in `options.view` (off
+   * screen, facing away or behind nearer surfaces), least recently confirmed
+   * first, and last visible surfels finer than half a display pixel. With
+   * `options.keepCoarse` the surfels overviews inserted stay. Runs on the GPU
+   * ahead of whatever is submitted next, such as a capture's fusion.
    */
-  public evict(
-    maxAge: number,
-    evictCovered: boolean,
-    view?: View,
-    aspect = 1,
-  ): void {
-    this.writeMaintenance(maxAge, evictCovered, view, aspect, 1);
+  public evict(room: number, options: EvictOptions = {}): void {
+    const { view, width = 1, height = 1, keepCoarse = false } = options;
     const encoder = this.device.createCommandEncoder();
+    if (view != null && this.box != null) {
+      const level = this.viewLevelTargets(width, height);
+      this.visibleTag = (this.visibleTag % 0xffffffff) + 1;
+      this.writeLevelUniform(view, width, height);
+      encoder.clearBuffer(
+        level.acc,
+        width * height * LEVEL_PIXEL_WORDS * 4,
+        width * height * 4,
+      );
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.levelPipelines.nearest);
+      pass.setBindGroup(0, level.nearest);
+      this.dispatchPerSlot(pass);
+      pass.setPipeline(this.levelPipelines.visibility);
+      pass.setBindGroup(0, level.visibility);
+      this.dispatchPerSlot(pass);
+      pass.end();
+    }
+    this.writeMaintenance(view, width / height, height, room, keepCoarse);
+    encoder.clearBuffer(this.ranks);
     const pass = encoder.beginComputePass();
     pass.setBindGroup(0, this.maintBindGroup);
+    pass.setPipeline(this.rankPipeline);
+    this.dispatchPerSlot(pass);
+    pass.setPipeline(this.cutPipeline);
+    pass.dispatchWorkgroups(1);
     pass.setPipeline(this.evictPipeline);
     this.dispatchPerSlot(pass);
     pass.end();
@@ -653,24 +716,7 @@ export class SurfelCloud {
     }
     const level = this.viewLevelTargets(width, height);
     this.levelBuild = (this.levelBuild % 0xffff) + 1;
-    const fov = (view.fovY * Math.PI) / 180;
-    const dir = v3.normalize(v3.sub(view.lookAt, view.position));
-    const right = v3.normalize(v3.cross(dir, view.up));
-    const up = v3.cross(right, dir);
-    const data = new ArrayBuffer(112);
-    const f = new Float32Array(data);
-    const u = new Uint32Array(data);
-    f.set([view.position.x, view.position.y, view.position.z], 0);
-    f[3] = (2 * Math.tan(fov / 2)) / height;
-    f.set([right.x, right.y, right.z], 4);
-    u[7] = width;
-    f.set([up.x, up.y, up.z], 8);
-    u[11] = height;
-    f.set([dir.x, dir.y, dir.z, this.tuning.cull], 12);
-    const { origin, cell } = this.box;
-    f.set([origin.x, origin.y, origin.z, 0, cell.x, cell.y, cell.z, 0], 16);
-    u.set([this.levelBuild, this.capacity, width * height, 0], 24);
-    this.device.queue.writeBuffer(this.levelUniform, 0, data);
+    this.writeLevelUniform(view, width, height);
 
     const encoder = this.device.createCommandEncoder();
     encoder.clearBuffer(level.acc);
@@ -688,6 +734,30 @@ export class SurfelCloud {
     pass.dispatchWorkgroups(1);
     pass.end();
     this.device.queue.submit([encoder.finish()]);
+  }
+
+  private writeLevelUniform(view: View, width: number, height: number): void {
+    const fov = (view.fovY * Math.PI) / 180;
+    const dir = v3.normalize(v3.sub(view.lookAt, view.position));
+    const right = v3.normalize(v3.cross(dir, view.up));
+    const up = v3.cross(right, dir);
+    const data = new ArrayBuffer(112);
+    const f = new Float32Array(data);
+    const u = new Uint32Array(data);
+    f.set([view.position.x, view.position.y, view.position.z], 0);
+    f[3] = (2 * Math.tan(fov / 2)) / height;
+    f.set([right.x, right.y, right.z], 4);
+    u[7] = width;
+    f.set([up.x, up.y, up.z], 8);
+    u[11] = height;
+    f.set([dir.x, dir.y, dir.z, this.tuning.cull], 12);
+    const { origin, cell } = this.box!;
+    f.set([origin.x, origin.y, origin.z, 0, cell.x, cell.y, cell.z, 0], 16);
+    u.set(
+      [this.levelBuild, this.capacity, width * height, this.visibleTag],
+      24,
+    );
+    this.device.queue.writeBuffer(this.levelUniform, 0, data);
   }
 
   private viewLevelTargets(width: number, height: number): ViewLevelTargets {
@@ -759,6 +829,15 @@ export class SurfelCloud {
         5: this.flags,
         7: acc,
       }),
+      visibility: group(this.levelLayouts.visibility, {
+        0: u,
+        1: this.pos,
+        2: this.nrm,
+        4: this.rc,
+        5: this.flags,
+        7: acc,
+        14: this.visible,
+      }),
       gather: group(this.levelLayouts.gather, {
         0: u,
         1: this.pos,
@@ -786,20 +865,21 @@ export class SurfelCloud {
   }
 
   private writeMaintenance(
-    maxAge: number,
-    evictCovered: boolean,
     view: View | undefined,
     aspect: number,
     viewHeight: number,
+    room = 0,
+    keepCoarse = false,
   ): void {
     const data = new ArrayBuffer(144);
     const f = new Float32Array(data);
     new Uint32Array(data, 0, 4).set([
       this.captureId,
-      maxAge,
-      evictCovered ? 1 : 0,
+      room,
+      keepCoarse ? 1 : 0,
       view != null && this.box != null ? 1 : 0,
     ]);
+    new Uint32Array(data, 33 * 4, 1)[0] = this.visibleTag;
     if (view != null && this.box != null) {
       const fov = (view.fovY * Math.PI) / 180;
       const viewProj = mat4Multiply(
@@ -830,7 +910,7 @@ export class SurfelCloud {
     if (this.statsBusy) return undefined;
     this.statsBusy = true;
     try {
-      this.writeMaintenance(0xffff, false, view, aspect, viewHeight);
+      this.writeMaintenance(view, aspect, viewHeight);
       this.device.queue.writeBuffer(
         this.ctrl,
         CTRL.alive * 4,
