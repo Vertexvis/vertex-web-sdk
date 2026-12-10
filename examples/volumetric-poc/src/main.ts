@@ -109,6 +109,8 @@ const state = {
   lastCapture: undefined as (Capture & { camera: CaptureCameras }) | undefined,
   lastFailure: undefined as string | undefined,
   failures: [] as string[],
+  /** Keep surfels no finer than the user's view needs (`match=0` turns it off). */
+  matchView: params.get('match') !== '0',
   flushLog: [] as string[],
   referenceFor: undefined as UserCamera | undefined,
   flushes: 0,
@@ -370,6 +372,13 @@ function ingestCapture(capture: Capture, view: UserCamera): void {
   cloud.fuse(capture, capture.request.stride, {
     lit: state.lit,
     texelOffset: state.texelOffset,
+    match: state.matchView
+      ? {
+          eye: view.position,
+          pixelAngle:
+            (2 * Math.tan((view.fovY * Math.PI) / 360)) / canvas.height,
+        }
+      : undefined,
   });
   state.planner.observe(capture);
   state.lastCapture = {
@@ -433,7 +442,12 @@ function handleUnsolicited(frame: ReceivedFrame): void {
 async function maintain(): Promise<void> {
   const { cloud } = state;
   if (cloud == null) return;
-  const stats = await cloud.readStats();
+  const { bounds, controller } = state;
+  const view =
+    controller.camera != null && bounds != null
+      ? viewFor(controller.camera, bounds)
+      : undefined;
+  const stats = await cloud.readStats(view, aspect(), canvas.height);
   if (stats == null) return;
   state.prevStats = state.stats;
   state.stats = stats;
@@ -445,11 +459,6 @@ async function maintain(): Promise<void> {
     // among those off screen: the planner treats on-screen regions it has
     // already captured as done, so it would not replace them.
     const maxAge = [0xffff, 64, 32, 16, 8][Math.min(state.evictStage, 4)];
-    const { bounds, controller } = state;
-    const view =
-      controller.camera != null && bounds != null
-        ? viewFor(controller.camera, bounds)
-        : undefined;
     cloud.evict(maxAge, true, view, aspect());
     state.evictStage++;
   } else if (stats.freeCount > cloud.capacity * 0.1) {
@@ -536,6 +545,10 @@ function updateHud(now: number): void {
       [
         'Covered',
         `${stats.covered.toLocaleString()} coarse surfels behind finer ones`,
+      ],
+      [
+        'In view',
+        `${stats.inView.toLocaleString()} facing the eye, ${stats.finerThanView.toLocaleString()} of them under half a display pixel`,
       ],
       [
         'Slots',

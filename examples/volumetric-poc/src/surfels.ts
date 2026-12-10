@@ -20,7 +20,7 @@ export const SURFEL_BYTES = 24;
 /** 21 bits per axis. */
 const QUANT_STEPS = 2097151;
 
-const CTRL_WORDS = 12;
+const CTRL_WORDS = 14;
 const CTRL = {
   highWater: 0,
   freeCount: 1,
@@ -32,8 +32,12 @@ const CTRL = {
   carved: 7,
   alive: 8,
   covered: 9,
-  freeAtStart: 10,
-  capacity: 11,
+  /** Uncovered surfels in the user's frustum and facing the eye. */
+  inView: 10,
+  /** Of those, the ones under half the size of a display pixel. */
+  finerThanView: 11,
+  freeAtStart: 12,
+  capacity: 13,
 } as const;
 
 export type CloudStats = Record<keyof typeof CTRL, number>;
@@ -103,6 +107,11 @@ export interface FuseOptions {
   lit: boolean;
   /** Pixel position of a sample within its texel: 0 corner, 0.5 centre. */
   texelOffset: number;
+  /**
+   * The user's view, to keep surfels no finer than it needs: the eye, and the
+   * angle one display pixel subtends. Left out, every sample is kept.
+   */
+  match?: { eye: Vec3; pixelAngle: number };
 }
 
 interface CaptureTargets {
@@ -204,10 +213,10 @@ export class SurfelCloud {
         size: bytes,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-    this.capUniform = uniform(144);
+    this.capUniform = uniform(160);
     this.viewUniform = uniform(176);
     this.scoreUniform = uniform(176);
-    this.maintUniform = uniform(128);
+    this.maintUniform = uniform(144);
     this.statsReadback = device.createBuffer({
       size: CTRL_WORDS * 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -287,6 +296,7 @@ export class SurfelCloud {
         buf(3, C, 'storage'),
         buf(4, C, 'read-only-storage'),
         buf(5, C, 'read-only-storage'),
+        buf(6, C, 'read-only-storage'),
       ],
     });
     const maintModule = device.createShaderModule({ code: maintenanceShader });
@@ -304,6 +314,7 @@ export class SurfelCloud {
         { binding: 3, resource: { buffer: this.ctrl } },
         { binding: 4, resource: { buffer: this.pos } },
         { binding: 5, resource: { buffer: this.nrm } },
+        { binding: 6, resource: { buffer: this.rc } },
       ],
     });
 
@@ -454,7 +465,7 @@ export class SurfelCloud {
     );
 
     const footprint = (2 * capture.halfH) / capture.frameHeight;
-    const uniform = new ArrayBuffer(144);
+    const uniform = new ArrayBuffer(160);
     const f = new Float32Array(uniform);
     const u = new Uint32Array(uniform);
     // One row per vec4 of the WGSL Cap struct.
@@ -473,6 +484,10 @@ export class SurfelCloud {
     f[27] = options.texelOffset;
     f.set([box.origin.x, box.origin.y, box.origin.z, 0], 28);
     f.set([box.cell.x, box.cell.y, box.cell.z, 0], 32);
+    const { match } = options;
+    if (match != null) {
+      f.set([match.eye.x, match.eye.y, match.eye.z, match.pixelAngle], 36);
+    }
     device.queue.writeBuffer(this.capUniform, 0, uniform);
 
     const encoder = device.createCommandEncoder();
@@ -525,7 +540,24 @@ export class SurfelCloud {
     view?: View,
     aspect = 1,
   ): void {
-    const data = new ArrayBuffer(128);
+    this.writeMaintenance(maxAge, evictCovered, view, aspect, 1);
+    const encoder = this.device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setBindGroup(0, this.maintBindGroup);
+    pass.setPipeline(this.evictPipeline);
+    this.dispatchPerSlot(pass);
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  private writeMaintenance(
+    maxAge: number,
+    evictCovered: boolean,
+    view: View | undefined,
+    aspect: number,
+    viewHeight: number,
+  ): void {
+    const data = new ArrayBuffer(144);
     const f = new Float32Array(data);
     new Uint32Array(data, 0, 4).set([
       this.captureId,
@@ -546,25 +578,28 @@ export class SurfelCloud {
       );
       const { origin, cell } = this.box;
       f.set([origin.x, origin.y, origin.z, 0, cell.x, cell.y, cell.z, 0], 24);
+      f[32] = (2 * Math.tan(fov / 2)) / viewHeight;
     }
     this.device.queue.writeBuffer(this.maintUniform, 0, data);
-    const encoder = this.device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    pass.setBindGroup(0, this.maintBindGroup);
-    pass.setPipeline(this.evictPipeline);
-    this.dispatchPerSlot(pass);
-    pass.end();
-    this.device.queue.submit([encoder.finish()]);
   }
 
-  public async readStats(): Promise<CloudStats | undefined> {
+  /**
+   * Counts surfels. Given a `view` drawn `viewHeight` pixels high, also those
+   * in view and those of them finer than the view can show.
+   */
+  public async readStats(
+    view?: View,
+    aspect = 1,
+    viewHeight = 1,
+  ): Promise<CloudStats | undefined> {
     if (this.statsBusy) return undefined;
     this.statsBusy = true;
     try {
+      this.writeMaintenance(0xffff, false, view, aspect, viewHeight);
       this.device.queue.writeBuffer(
         this.ctrl,
         CTRL.alive * 4,
-        new Uint32Array([0, 0]),
+        new Uint32Array([0, 0, 0, 0]),
       );
       const encoder = this.device.createCommandEncoder();
       const pass = encoder.beginComputePass();

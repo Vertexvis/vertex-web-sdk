@@ -22,6 +22,8 @@ struct Ctrl {
   carved: atomic<u32>,
   alive: atomic<u32>,
   covered: atomic<u32>,
+  inView: atomic<u32>,
+  finerThanView: atomic<u32>,
   freeAtStart: u32,
   capacity: u32,
 }
@@ -131,6 +133,9 @@ struct Cap {
   lit: u32,
   texelOffset: f32,
   box: Box,
+  // The user's eye and the angle one display pixel subtends; 0 for no view.
+  eye: vec3f,
+  viewPixelAngle: f32,
 }
 
 @group(0) @binding(0) var<uniform> cap: Cap;
@@ -367,6 +372,18 @@ const RING = array<vec2i, 8>(
   vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1), vec2i(-1, -1),
 );
 
+// How many capture pixels fit across one display pixel of the user's view at P.
+fn viewPixels(P: vec3f, pitch: f32) -> f32 {
+  return cap.viewPixelAngle * distance(cap.eye, P) / pitch;
+}
+
+// Depth along the capture direction at pixel q, or -1 with no geometry.
+fn worldDepth(q: vec2i) -> f32 {
+  let d = depthAt(q);
+  if (d == NO_DEPTH) { return -1.0; }
+  return f32(d) / 65535.0 * cap.range;
+}
+
 struct Tangent {
   t: vec3f,
   ok: bool,
@@ -439,9 +456,43 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     rim = rimAt(p, P, k, f);
   }
   let conf = select(1.0, 0.3, rim) * select(0.5, 1.0, normalOk) * clamp(facing * 1.5, 0.2, 1.0);
+  // The user's view needs one surfel per display pixel and no more. Where the
+  // capture is finer than that, the centre sample of a block of \`coarsen\`
+  // samples each way stands in for the block, as a surfel that much larger.
+  // A block qualifies when its corners and centre lie on one smooth surface
+  // that faces the capture, which depends on the block alone, so every sample
+  // in it agrees; blocks are powers of two, so they nest. A sample off that
+  // surface (a groove, a wire) is kept for itself.
+  var coarsen = 1;
+  var anchor = p;
+  if (cap.viewPixelAngle > 0.0) {
+    let tol = 0.5 * pitch + 2.0 * depthQuantum();
+    let own = dot(P - cap.origin, cap.dir);
+    for (var s = 8; s >= 2 && coarsen == 1; s /= 2) {
+      let o = vec2i(gid.xy) / s * s * stp;
+      let e = (s - 1) * stp;
+      let c = o + vec2i(s / 2 * stp);
+      let d00 = worldDepth(o);
+      let d10 = worldDepth(o + vec2i(e, 0));
+      let d01 = worldDepth(o + vec2i(0, e));
+      let d11 = worldDepth(o + vec2i(e, e));
+      let dc = depthAt(c);
+      if (min(min(d00, d10), min(d01, d11)) < 0.0 || dc == NO_DEPTH) { continue; }
+      let slope = vec2f(d10 - d00 + d11 - d01, d01 - d00 + d11 - d10) / (2.0 * f32(e) * f);
+      if (dot(slope, slope) > 10.0) { continue; }
+      let tc = f32(s / 2 * stp) / f32(e);
+      let mid = mix(mix(d00, d10, tc), mix(d01, d11, tc), tc);
+      if (abs(mid - f32(dc) / 65535.0 * cap.range) > tol) { continue; }
+      let t = vec2f(p - o) / f32(e);
+      if (abs(mix(mix(d00, d10, t.x), mix(d01, d11, t.x), t.y) - own) > tol) { continue; }
+      if (viewPixels(unproject(vec2u(c), dc), pitch) < f32(s)) { continue; }
+      coarsen = s;
+      anchor = c;
+    }
+  }
   // Samples are pitch apart across the slope and pitch / facing along it.
   // Rim samples stretch less so that their unreliable colour spreads less.
-  let rNew = 0.71 * pitch;
+  let rNew = 0.71 * pitch * f32(coarsen);
   var shape = 0u;
   if (normalOk) {
     let along = cap.dir - n * dot(cap.dir, n);
@@ -517,8 +568,28 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
   }
-  let colourPx = vec2i(vec2f(colourAt) * vec2f(textureDimensions(colorTex)) / cap.imageSize);
-  let colour = textureLoad(colorTex, colourPx, 0).rgb;
+  let toColour = vec2f(textureDimensions(colorTex)) / cap.imageSize;
+  var colour = textureLoad(colorTex, vec2i(vec2f(colourAt) * toColour), 0).rgb;
+  if (coarsen > 1 && all(anchor == p)) {
+    // A surfel standing in for a block takes the block's mean colour, as a
+    // capture at the view's own resolution would have.
+    let half = coarsen * stp / 2;
+    let tap = max(coarsen * stp / 4, 1);
+    var sum = vec3f(0.0);
+    var count = 0.0;
+    for (var dy = -half; dy < half; dy += tap) {
+      for (var dx = -half; dx < half; dx += tap) {
+        let q = p + vec2i(dx, dy);
+        if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
+        let dq = depthAt(q);
+        if (dq == NO_DEPTH) { continue; }
+        if (abs(dot(unproject(vec2u(q), dq) - P, n)) > planeTolerance(pitch * f32(coarsen))) { continue; }
+        sum += textureLoad(colorTex, vec2i(vec2f(q) * toColour), 0).rgb;
+        count += 1.0;
+      }
+    }
+    if (count > 0.0) { colour = sum / count; }
+  }
   // Kept in the colour's alpha, so a cleaner sample can replace the colour.
   let quality = select(select(0.2, 0.6, level == 1u), 1.0, level == 2u)
     * select(1.0, 0.8, any(colourAt != p));
@@ -559,7 +630,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  if (facing < 0.15) { return; }
+  if (facing < 0.15 || any(anchor != p)) { return; }
   let slot = allocate();
   if (slot == NONE) { return; }
   if (best != NONE) {
@@ -681,6 +752,8 @@ struct Params {
   eye: vec3f,
   cull: f32,
   box: Box,
+  // Angle one display pixel subtends in the user's view.
+  pixelAngle: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -689,6 +762,7 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> ctrl: Ctrl;
 @group(0) @binding(4) var<storage, read> pos: array<vec2u>;
 @group(0) @binding(5) var<storage, read> nrm: array<u32>;
+@group(0) @binding(6) var<storage, read> rc: array<u32>;
 
 // Inside the user's frustum and facing the eye as the display draws it.
 // Captures confirm only what they cover, so on-screen surfels age too.
@@ -707,7 +781,15 @@ fn stats(@builtin(global_invocation_id) gid: vec3u) {
   let m = mflags[s];
   if ((m & ALIVE) == 0u) { return; }
   atomicAdd(&ctrl.alive, 1u);
-  if ((m & COVERED) != 0u) { atomicAdd(&ctrl.covered, 1u); }
+  if ((m & COVERED) != 0u) {
+    atomicAdd(&ctrl.covered, 1u);
+  } else if (params.protectView != 0u && onScreen(s, m)) {
+    atomicAdd(&ctrl.inView, 1u);
+    let dist = distance(params.eye, decodePos(pos[s], params.box));
+    if (unpack2x16float(rc[s]).x < 0.5 * 0.71 * params.pixelAngle * dist) {
+      atomicAdd(&ctrl.finerThanView, 1u);
+    }
+  }
 }
 
 @compute @workgroup_size(256)
