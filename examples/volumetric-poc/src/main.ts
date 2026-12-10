@@ -111,6 +111,9 @@ const state = {
   failures: [] as string[],
   /** Keep surfels no finer than the user's view needs (`match=0` turns it off). */
   matchView: params.get('match') !== '0',
+  /** What the view level was last built for. */
+  levelKey: '',
+  levelBusy: false,
   flushLog: [] as string[],
   referenceFor: undefined as UserCamera | undefined,
   flushes: 0,
@@ -449,6 +452,27 @@ async function maintain(): Promise<void> {
       : undefined;
   const stats = await cloud.readStats(view, aspect(), canvas.height);
   if (stats == null) return;
+  // The view level is rebuilt as the view and the cloud change, once at a
+  // time, and only while a share of the view is finer than it can show.
+  if (view != null && !state.levelBusy) {
+    const wanted =
+      cloud.levelOfDetail && stats.finerThanView > 0.02 * stats.inView;
+    const key = wanted
+      ? JSON.stringify([view, canvas.width, canvas.height, cloud.captureId])
+      : '';
+    if (key !== state.levelKey) {
+      state.levelKey = key;
+      state.levelBusy = true;
+      cloud.buildViewLevel(
+        wanted ? view : undefined,
+        canvas.width,
+        canvas.height,
+      );
+      void cloud.finished().then(() => {
+        state.levelBusy = false;
+      });
+    }
+  }
   state.prevStats = state.stats;
   state.stats = stats;
   const full =
@@ -549,6 +573,12 @@ function updateHud(now: number): void {
       [
         'In view',
         `${stats.inView.toLocaleString()} facing the eye, ${stats.finerThanView.toLocaleString()} of them under half a display pixel`,
+      ],
+      [
+        'View level',
+        cloud.levelOfDetail
+          ? `${stats.viewLevel.toLocaleString()} pixel-sized surfels drawn for ${stats.absorbed.toLocaleString()} finer ones`
+          : 'off',
       ],
       [
         'Slots',
@@ -715,6 +745,7 @@ async function start(): Promise<void> {
   try {
     const created = await SurfelCloud.create(canvas, capacityFor);
     state.cloud = created.cloud;
+    state.cloud.levelOfDetail = params.get('lod') !== '0';
     state.software = created.software;
     state.adapter = created.adapter;
   } catch (error) {

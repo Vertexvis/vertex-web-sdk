@@ -112,6 +112,13 @@ fn discAxes(n: vec3f, m: u32) -> Basis {
   axes.t2 = basis.t2 * c - basis.t1 * s;
   return axes;
 }
+
+// Marks a surfel as drawn by view level \`build\`. The tag includes the capture
+// that last confirmed the surfel, so a surfel confirmed since, or a new one in
+// a reused slot, is drawn again until the next build.
+fn absorbedTag(build: u32, m: u32) -> u32 {
+  return (build << 16u) | (m & 0xFFFFu);
+}
 `;
 
 const captureCommon = /* wgsl */ `
@@ -833,6 +840,9 @@ struct View {
   // Diagnostics: disc radius scale, billboard (1) or oriented discs (0),
   // back-face cull threshold, minimum radius in pixels.
   tune: vec4f,
+  // x: the view level build whose surfels stand in for the absorbed ones;
+  // 0 for none.
+  level: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -841,6 +851,7 @@ struct View {
 @group(0) @binding(3) var<storage, read> col: array<u32>;
 @group(0) @binding(4) var<storage, read> rc: array<u32>;
 @group(0) @binding(5) var<storage, read> mflags: array<u32>;
+@group(0) @binding(6) var<storage, read> absorbed: array<u32>;
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -860,6 +871,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
   let m = mflags[s];
   if ((m & ALIVE) == 0u) { return out; }
+  if (view.level.x != 0u && absorbed[s] == absorbedTag(view.level.x, m)) { return out; }
   let w = decodePos(pos[s], view.box);
   let toEye = view.eye - w;
   let dist = length(toEye);
@@ -939,5 +951,208 @@ fn scoreNormal(n: vec3f, flags: u32) -> f32 {
 fn fsScore(in: Out) -> @location(0) vec4f {
   if (dot(in.uv, in.uv) > 1.0) { discard; }
   return vec4f(1.0, in.deficit, in.viewDepth, scoreNormal(normalize(in.normal), in.flags));
+}
+`;
+
+/**
+ * Builds the level of detail the user's view is drawn from, as a texture is
+ * drawn from the mip level that fits the screen: per display pixel, the
+ * surfels under half the pixel's size on the nearest surface there are
+ * averaged into one surfel the size of the pixel, which the display draws
+ * instead of them. Rebuilt as the view and the cloud change.
+ *
+ * \`acc\` holds, per pixel, the summed weight, colour, normal and depth behind
+ * the nearest centre, then per pixel the nearest centre's depth, then the
+ * count of surfels made and of surfels absorbed.
+ */
+export const viewLevelShader = /* wgsl */ `
+${common}
+
+// Size, as radius over the radius that fits a display pixel, under which a
+// surfel is finer than the view can show.
+const LOD_FINE: f32 = 0.5;
+
+struct Level {
+  eye: vec3f,
+  pixelAngle: f32,
+  camRight: vec3f,
+  width: u32,
+  camUp: vec3f,
+  height: u32,
+  camDir: vec3f,
+  cull: f32,
+  box: Box,
+  build: u32,
+  capacity: u32,
+  maxOut: u32,
+  _p: u32,
+}
+
+@group(0) @binding(0) var<uniform> lv: Level;
+@group(0) @binding(1) var<storage, read> pos: array<vec2u>;
+@group(0) @binding(2) var<storage, read> nrm: array<u32>;
+@group(0) @binding(3) var<storage, read> col: array<u32>;
+@group(0) @binding(4) var<storage, read> rc: array<u32>;
+@group(0) @binding(5) var<storage, read> mflags: array<u32>;
+@group(0) @binding(6) var<storage, read_write> absorbed: array<u32>;
+@group(0) @binding(7) var<storage, read_write> acc: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> outPos: array<vec2u>;
+@group(0) @binding(9) var<storage, read_write> outNrm: array<u32>;
+@group(0) @binding(10) var<storage, read_write> outCol: array<u32>;
+@group(0) @binding(11) var<storage, read_write> outRc: array<u32>;
+@group(0) @binding(12) var<storage, read_write> outFlags: array<u32>;
+@group(0) @binding(13) var<storage, read_write> outIndirect: array<u32, 4>;
+
+fn pixels() -> u32 {
+  return lv.width * lv.height;
+}
+
+fn nearestWord(i: u32) -> u32 {
+  return pixels() * 8u + i;
+}
+
+fn countWord() -> u32 {
+  return pixels() * 9u;
+}
+
+// Pixel x, y and view depth of a world point.
+fn project(w: vec3f) -> vec3f {
+  let rel = w - lv.eye;
+  let d = dot(rel, lv.camDir);
+  let k = 1.0 / (max(d, 1e-6) * lv.pixelAngle);
+  return vec3f(
+    f32(lv.width) * 0.5 + dot(rel, lv.camRight) * k,
+    f32(lv.height) * 0.5 - dot(rel, lv.camUp) * k,
+    d,
+  );
+}
+
+fn pixelIndex(q: vec3f) -> u32 {
+  if (q.z <= 0.0 || q.x < 0.0 || q.y < 0.0 || q.x >= f32(lv.width) || q.y >= f32(lv.height)) {
+    return NONE;
+  }
+  return u32(q.y) * lv.width + u32(q.x);
+}
+
+// Whether the display draws surfel s in front: alive, not backing, and not
+// culled as facing away.
+fn drawn(s: u32, m: u32, w: vec3f) -> bool {
+  if ((m & ALIVE) == 0u || (m & COVERED) != 0u) { return false; }
+  if ((m & NORMAL_OK) == 0u) { return true; }
+  return dot(decodeNormal(nrm[s]), normalize(lv.eye - w)) >= lv.cull;
+}
+
+fn nearestDepth(i: u32) -> f32 {
+  return bitcast<f32>(0xFFFFFFFFu - atomicLoad(&acc[nearestWord(i)]));
+}
+
+@compute @workgroup_size(256)
+fn nearest(@builtin(global_invocation_id) gid: vec3u) {
+  let s = gid.x;
+  if (s >= lv.capacity) { return; }
+  let m = mflags[s];
+  if ((m & ALIVE) == 0u) { return; }
+  let w = decodePos(pos[s], lv.box);
+  if (!drawn(s, m, w)) { return; }
+  let q = project(w);
+  let i = pixelIndex(q);
+  if (i == NONE) { return; }
+  // Positive floats order as their bits do; inverted, so 0 is "none" and
+  // the largest value the nearest.
+  atomicMax(&acc[nearestWord(i)], 0xFFFFFFFFu - bitcast<u32>(q.z));
+}
+
+@compute @workgroup_size(256)
+fn gather(@builtin(global_invocation_id) gid: vec3u) {
+  let s = gid.x;
+  if (s >= lv.capacity) { return; }
+  let m = mflags[s];
+  if ((m & ALIVE) == 0u) { return; }
+  let w = decodePos(pos[s], lv.box);
+  if (!drawn(s, m, w)) { return; }
+  let rcv = unpack2x16float(rc[s]);
+  let dist = distance(lv.eye, w);
+  let size = rcv.x / (0.71 * lv.pixelAngle * dist);
+  if (size >= LOD_FINE) { return; }
+  let q = project(w);
+  let i = pixelIndex(q);
+  if (i == NONE) { return; }
+  let v = (lv.eye - w) / dist;
+  let n = select(v, decodeNormal(nrm[s]), (m & NORMAL_OK) != 0u);
+  // Only the surface nearest the eye in this pixel: on a slope the centres
+  // across one pixel span its width over the slope in depth.
+  let facing = clamp(dot(n, v), 0.15, 1.0);
+  let near = nearestDepth(i);
+  let px = lv.pixelAngle * near;
+  let tol = px * (1.0 + sqrt(1.0 - facing * facing) / facing) + 2.0 * rcv.x * stretchOf(m);
+  if (q.z - near > tol) { return; }
+  // Weighted by area, as a box filter over the pixel.
+  let weight = u32(clamp(round(size * size * 1024.0), 1.0, 256.0));
+  let c = vec3u(round(unpack4x8unorm(col[s]).rgb * 255.0)) * weight;
+  let ni = vec3i(round(n * 127.0)) * i32(weight);
+  let b = i * 8u;
+  atomicAdd(&acc[b], weight);
+  atomicAdd(&acc[b + 1u], c.r);
+  atomicAdd(&acc[b + 2u], c.g);
+  atomicAdd(&acc[b + 3u], c.b);
+  atomicAdd(&acc[b + 4u], bitcast<u32>(ni.x));
+  atomicAdd(&acc[b + 5u], bitcast<u32>(ni.y));
+  atomicAdd(&acc[b + 6u], bitcast<u32>(ni.z));
+  atomicAdd(&acc[b + 7u], u32(round((q.z - near) / px * 16.0)) * weight);
+  absorbed[s] = absorbedTag(lv.build, m);
+  atomicAdd(&acc[countWord() + 1u], 1u);
+}
+
+@compute @workgroup_size(8, 8)
+fn emit(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= lv.width || gid.y >= lv.height) { return; }
+  let i = gid.y * lv.width + gid.x;
+  let b = i * 8u;
+  let total = atomicLoad(&acc[b]);
+  if (total == 0u) { return; }
+  let fw = f32(total);
+  let near = nearestDepth(i);
+  let px = lv.pixelAngle * near;
+  let d = near + f32(atomicLoad(&acc[b + 7u])) / fw / 16.0 * px;
+  let ox = (f32(gid.x) + 0.5 - f32(lv.width) * 0.5) * lv.pixelAngle;
+  let oy = (f32(lv.height) * 0.5 - f32(gid.y) - 0.5) * lv.pixelAngle;
+  let P = lv.eye + d * (lv.camDir + lv.camRight * ox + lv.camUp * oy);
+  let v = normalize(lv.eye - P);
+  var n = vec3f(
+    f32(bitcast<i32>(atomicLoad(&acc[b + 4u]))),
+    f32(bitcast<i32>(atomicLoad(&acc[b + 5u]))),
+    f32(bitcast<i32>(atomicLoad(&acc[b + 6u]))),
+  );
+  n = select(v, normalize(n), dot(n, n) > 1e-6 && dot(n, v) > 0.0);
+  // The disc covers the pixel's footprint: half its diagonal across, and
+  // stretched along the slope.
+  let facing = clamp(dot(n, v), 1.0 / MAX_STRETCH, 1.0);
+  var angle = 0.0;
+  let along = v - n * dot(n, v);
+  if (dot(along, along) > 1e-8) {
+    let basis = tangentBasis(n);
+    angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
+    if (angle < 0.0) { angle += PI; }
+  }
+  let colour = vec3f(
+    f32(atomicLoad(&acc[b + 1u])),
+    f32(atomicLoad(&acc[b + 2u])),
+    f32(atomicLoad(&acc[b + 3u])),
+  ) / (fw * 255.0);
+  let k = atomicAdd(&acc[countWord()], 1u);
+  if (k >= lv.maxOut) { return; }
+  outPos[k] = encodePos(P, lv.box);
+  outNrm[k] = encodeNormal(n);
+  outCol[k] = pack4x8unorm(vec4f(colour, 1.0));
+  outRc[k] = pack2x16float(vec2f(0.71 * lv.pixelAngle * distance(lv.eye, P), 1.0));
+  outFlags[k] = ALIVE | NORMAL_OK | encodeShape(angle, 1.0 / facing);
+}
+
+@compute @workgroup_size(1)
+fn finish() {
+  outIndirect[0] = min(atomicLoad(&acc[countWord()]), lv.maxOut) * 6u;
+  outIndirect[1] = 1u;
+  outIndirect[2] = 0u;
+  outIndirect[3] = 0u;
 }
 `;

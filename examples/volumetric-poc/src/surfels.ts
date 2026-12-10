@@ -12,6 +12,7 @@ import {
   fusionShader,
   indexMapShader,
   maintenanceShader,
+  viewLevelShader,
 } from './shaders';
 
 /** Bytes per surfel across the arrays below. */
@@ -40,7 +41,34 @@ const CTRL = {
   capacity: 13,
 } as const;
 
-export type CloudStats = Record<keyof typeof CTRL, number>;
+export type CloudStats = Record<keyof typeof CTRL, number> & {
+  /** Surfels in the view level, one per display pixel at most. */
+  viewLevel: number;
+  /** Surfels finer than the view that the view level draws instead. */
+  absorbed: number;
+};
+
+/** Words per display pixel in the view level's accumulator, then 1 each. */
+const LEVEL_PIXEL_WORDS = 8;
+
+interface ViewLevelTargets {
+  width: number;
+  height: number;
+  acc: GPUBuffer;
+  pos: GPUBuffer;
+  nrm: GPUBuffer;
+  col: GPUBuffer;
+  rc: GPUBuffer;
+  flags: GPUBuffer;
+  /** Never written: no view level surfel is absorbed by another. */
+  none: GPUBuffer;
+  indirect: GPUBuffer;
+  nearest: GPUBindGroup;
+  gather: GPUBindGroup;
+  emit: GPUBindGroup;
+  display: GPUBindGroup;
+  score: GPUBindGroup;
+}
 
 /** Quantisation box: positions are stored as 21-bit steps from `origin`. */
 export interface QuantBox {
@@ -144,6 +172,11 @@ export const defaultTuning: Tuning = {
 export class SurfelCloud {
   public box?: QuantBox;
   public tuning: Tuning = { ...defaultTuning };
+  /**
+   * Draw surfels finer than the display can show from a level built for the
+   * view, as a texture is drawn from the mip level that fits the screen.
+   */
+  public levelOfDetail = true;
   public captureId = 0;
   public readonly capacity: number;
 
@@ -152,6 +185,8 @@ export class SurfelCloud {
   private readonly col: GPUBuffer;
   private readonly rc: GPUBuffer;
   private readonly flags: GPUBuffer;
+  /** Per slot, the tag of the view level build that drew it instead. */
+  private readonly absorbed: GPUBuffer;
   private readonly freeList: GPUBuffer;
   private readonly ctrl: GPUBuffer;
   private readonly indirect: GPUBuffer;
@@ -159,6 +194,7 @@ export class SurfelCloud {
   private readonly viewUniform: GPUBuffer;
   private readonly scoreUniform: GPUBuffer;
   private readonly maintUniform: GPUBuffer;
+  private readonly levelUniform: GPUBuffer;
   private readonly statsReadback: GPUBuffer;
   private statsBusy = false;
 
@@ -175,6 +211,21 @@ export class SurfelCloud {
   private readonly scorePipeline: GPURenderPipeline;
   private readonly cloudBindGroup: GPUBindGroup;
   private readonly scoreBindGroup: GPUBindGroup;
+  private readonly cloudLayout: GPUBindGroupLayout;
+  private readonly levelLayouts: {
+    nearest: GPUBindGroupLayout;
+    gather: GPUBindGroupLayout;
+    emit: GPUBindGroupLayout;
+  };
+  private readonly levelPipelines: {
+    nearest: GPUComputePipeline;
+    gather: GPUComputePipeline;
+    emit: GPUComputePipeline;
+    finish: GPUComputePipeline;
+  };
+  private levelTargets?: ViewLevelTargets;
+  /** The view level build drawn, 1 to 65535; 0 for none. */
+  private levelBuild = 0;
   private readonly indexBindGroupLayout: GPUBindGroupLayout;
   private indexBindGroup?: GPUBindGroup;
   private targets?: CaptureTargets;
@@ -205,6 +256,7 @@ export class SurfelCloud {
     this.col = storage(capacity * 4);
     this.rc = storage(capacity * 4);
     this.flags = storage(capacity * 4);
+    this.absorbed = storage(capacity * 4);
     this.freeList = storage(capacity * 4);
     this.ctrl = storage(CTRL_WORDS * 4, GPUBufferUsage.COPY_SRC);
     this.indirect = storage(16, GPUBufferUsage.INDIRECT);
@@ -214,11 +266,12 @@ export class SurfelCloud {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     this.capUniform = uniform(160);
-    this.viewUniform = uniform(176);
-    this.scoreUniform = uniform(176);
+    this.viewUniform = uniform(192);
+    this.scoreUniform = uniform(192);
     this.maintUniform = uniform(144);
+    this.levelUniform = uniform(112);
     this.statsReadback = device.createBuffer({
-      size: CTRL_WORDS * 4,
+      size: CTRL_WORDS * 4 + 8,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
 
@@ -321,9 +374,10 @@ export class SurfelCloud {
     const cloudLayout = device.createBindGroupLayout({
       entries: [
         buf(0, V | F, 'uniform'),
-        ...[1, 2, 3, 4, 5].map((b) => buf(b, V, 'read-only-storage')),
+        ...[1, 2, 3, 4, 5, 6].map((b) => buf(b, V, 'read-only-storage')),
       ],
     });
+    this.cloudLayout = cloudLayout;
     const cloudModule = device.createShaderModule({ code: cloudShader });
     const cloudPipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [cloudLayout],
@@ -356,6 +410,7 @@ export class SurfelCloud {
       { binding: 3, resource: { buffer: this.col } },
       { binding: 4, resource: { buffer: this.rc } },
       { binding: 5, resource: { buffer: this.flags } },
+      { binding: 6, resource: { buffer: this.absorbed } },
     ];
     this.cloudBindGroup = device.createBindGroup({
       layout: cloudLayout,
@@ -365,6 +420,37 @@ export class SurfelCloud {
       layout: cloudLayout,
       entries: cloudEntries(this.scoreUniform),
     });
+
+    const levelLayout = (storage: number[]): GPUBindGroupLayout =>
+      device.createBindGroupLayout({
+        entries: [
+          buf(0, C, 'uniform'),
+          ...storage.map((b) =>
+            buf(b, C, b <= 5 ? 'read-only-storage' : 'storage'),
+          ),
+        ],
+      });
+    this.levelLayouts = {
+      nearest: levelLayout([1, 2, 5, 7]),
+      gather: levelLayout([1, 2, 3, 4, 5, 6, 7]),
+      emit: levelLayout([7, 8, 9, 10, 11, 12, 13]),
+    };
+    const levelModule = device.createShaderModule({ code: viewLevelShader });
+    const levelPipeline = (
+      layout: GPUBindGroupLayout,
+      entryPoint: string,
+    ): GPUComputePipeline =>
+      compute(
+        levelModule,
+        device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        entryPoint,
+      );
+    this.levelPipelines = {
+      nearest: levelPipeline(this.levelLayouts.nearest, 'nearest'),
+      gather: levelPipeline(this.levelLayouts.gather, 'gather'),
+      emit: levelPipeline(this.levelLayouts.emit, 'emit'),
+      finish: levelPipeline(this.levelLayouts.emit, 'finish'),
+    };
     this.reset();
   }
 
@@ -426,6 +512,7 @@ export class SurfelCloud {
   public reset(box?: QuantBox): void {
     this.box = box;
     this.captureId = 0;
+    this.levelBuild = 0;
     const encoder = this.device.createCommandEncoder();
     encoder.clearBuffer(this.flags);
     encoder.clearBuffer(this.indirect);
@@ -550,6 +637,154 @@ export class SurfelCloud {
     this.device.queue.submit([encoder.finish()]);
   }
 
+  /**
+   * Rebuilds the view level for `view` drawn at `width` × `height`: the
+   * display then draws one averaged surfel per pixel in place of the surfels
+   * there finer than half a pixel. Without a view, drops it.
+   */
+  public buildViewLevel(
+    view: View | undefined,
+    width: number,
+    height: number,
+  ): void {
+    if (view == null || !this.levelOfDetail || this.box == null) {
+      this.levelBuild = 0;
+      return;
+    }
+    const level = this.viewLevelTargets(width, height);
+    this.levelBuild = (this.levelBuild % 0xffff) + 1;
+    const fov = (view.fovY * Math.PI) / 180;
+    const dir = v3.normalize(v3.sub(view.lookAt, view.position));
+    const right = v3.normalize(v3.cross(dir, view.up));
+    const up = v3.cross(right, dir);
+    const data = new ArrayBuffer(112);
+    const f = new Float32Array(data);
+    const u = new Uint32Array(data);
+    f.set([view.position.x, view.position.y, view.position.z], 0);
+    f[3] = (2 * Math.tan(fov / 2)) / height;
+    f.set([right.x, right.y, right.z], 4);
+    u[7] = width;
+    f.set([up.x, up.y, up.z], 8);
+    u[11] = height;
+    f.set([dir.x, dir.y, dir.z, this.tuning.cull], 12);
+    const { origin, cell } = this.box;
+    f.set([origin.x, origin.y, origin.z, 0, cell.x, cell.y, cell.z, 0], 16);
+    u.set([this.levelBuild, this.capacity, width * height, 0], 24);
+    this.device.queue.writeBuffer(this.levelUniform, 0, data);
+
+    const encoder = this.device.createCommandEncoder();
+    encoder.clearBuffer(level.acc);
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.levelPipelines.nearest);
+    pass.setBindGroup(0, level.nearest);
+    this.dispatchPerSlot(pass);
+    pass.setPipeline(this.levelPipelines.gather);
+    pass.setBindGroup(0, level.gather);
+    this.dispatchPerSlot(pass);
+    pass.setPipeline(this.levelPipelines.emit);
+    pass.setBindGroup(0, level.emit);
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+    pass.setPipeline(this.levelPipelines.finish);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  private viewLevelTargets(width: number, height: number): ViewLevelTargets {
+    const old = this.levelTargets;
+    if (old != null && old.width === width && old.height === height) {
+      return old;
+    }
+    if (old != null) {
+      for (const b of [old.acc, old.pos, old.nrm, old.col, old.rc]) b.destroy();
+      for (const b of [old.flags, old.none, old.indirect]) b.destroy();
+    }
+    const device = this.device;
+    const n = width * height;
+    const storage = (bytes: number, extra = 0): GPUBuffer =>
+      device.createBuffer({
+        size: Math.max(bytes, 16),
+        usage:
+          GPUBufferUsage.STORAGE |
+          GPUBufferUsage.COPY_DST |
+          GPUBufferUsage.COPY_SRC |
+          extra,
+      });
+    const acc = storage((n * (LEVEL_PIXEL_WORDS + 1) + 2) * 4);
+    const pos = storage(n * 8);
+    const nrm = storage(n * 4);
+    const col = storage(n * 4);
+    const rc = storage(n * 4);
+    const flags = storage(n * 4);
+    const none = storage(n * 4);
+    const indirect = storage(16, GPUBufferUsage.INDIRECT);
+    device.queue.writeBuffer(indirect, 0, new Uint32Array([0, 1, 0, 0]));
+    const group = (
+      layout: GPUBindGroupLayout,
+      buffers: Record<number, GPUBuffer>,
+    ): GPUBindGroup =>
+      device.createBindGroup({
+        layout,
+        entries: Object.entries(buffers).map(([binding, buffer]) => ({
+          binding: Number(binding),
+          resource: { buffer },
+        })),
+      });
+    const u = this.levelUniform;
+    const drawn = (uniform: GPUBuffer): GPUBindGroup =>
+      group(this.cloudLayout, {
+        0: uniform,
+        1: pos,
+        2: nrm,
+        3: col,
+        4: rc,
+        5: flags,
+        6: none,
+      });
+    this.levelTargets = {
+      width,
+      height,
+      acc,
+      pos,
+      nrm,
+      col,
+      rc,
+      flags,
+      none,
+      indirect,
+      nearest: group(this.levelLayouts.nearest, {
+        0: u,
+        1: this.pos,
+        2: this.nrm,
+        5: this.flags,
+        7: acc,
+      }),
+      gather: group(this.levelLayouts.gather, {
+        0: u,
+        1: this.pos,
+        2: this.nrm,
+        3: this.col,
+        4: this.rc,
+        5: this.flags,
+        6: this.absorbed,
+        7: acc,
+      }),
+      emit: group(this.levelLayouts.emit, {
+        0: u,
+        7: acc,
+        8: pos,
+        9: nrm,
+        10: col,
+        11: rc,
+        12: flags,
+        13: indirect,
+      }),
+      display: drawn(this.viewUniform),
+      score: drawn(this.scoreUniform),
+    };
+    return this.levelTargets;
+  }
+
   private writeMaintenance(
     maxAge: number,
     evictCovered: boolean,
@@ -614,6 +849,18 @@ export class SurfelCloud {
         0,
         CTRL_WORDS * 4,
       );
+      const level = this.levelTargets;
+      if (level != null && this.levelBuild !== 0) {
+        encoder.copyBufferToBuffer(
+          level.acc,
+          level.width * level.height * (LEVEL_PIXEL_WORDS + 1) * 4,
+          this.statsReadback,
+          CTRL_WORDS * 4,
+          8,
+        );
+      } else {
+        encoder.clearBuffer(this.statsReadback, CTRL_WORDS * 4, 8);
+      }
       this.device.queue.submit([encoder.finish()]);
       await this.statsReadback.mapAsync(GPUMapMode.READ);
       const words = new Uint32Array(
@@ -624,6 +871,11 @@ export class SurfelCloud {
       for (const [name, index] of Object.entries(CTRL)) {
         stats[name as keyof typeof CTRL] = words[index];
       }
+      stats.viewLevel =
+        level != null
+          ? Math.min(words[CTRL_WORDS], level.width * level.height)
+          : 0;
+      stats.absorbed = words[CTRL_WORDS + 1];
       return stats;
     } finally {
       this.statsBusy = false;
@@ -681,6 +933,10 @@ export class SurfelCloud {
     pass.setPipeline(this.cloudPipeline);
     pass.setBindGroup(0, this.cloudBindGroup);
     pass.drawIndirect(this.indirect, 0);
+    if (this.levelBuild !== 0 && this.levelTargets != null) {
+      pass.setBindGroup(0, this.levelTargets.display);
+      pass.drawIndirect(this.levelTargets.indirect, 0);
+    }
     pass.end();
     this.device.queue.submit([encoder.finish()]);
   }
@@ -720,6 +976,10 @@ export class SurfelCloud {
     pass.setPipeline(this.scorePipeline);
     pass.setBindGroup(0, this.scoreBindGroup);
     pass.drawIndirect(this.indirect, 0);
+    if (this.levelBuild !== 0 && this.levelTargets != null) {
+      pass.setBindGroup(0, this.levelTargets.score);
+      pass.drawIndirect(this.levelTargets.indirect, 0);
+    }
     pass.end();
     encoder.copyTextureToBuffer(
       { texture: targets.colour },
@@ -781,7 +1041,7 @@ export class SurfelCloud {
     const right = v3.normalize(v3.cross(dir, view.up));
     const up = v3.cross(right, dir);
     const tanHalf = Math.tan(fov / 2);
-    const data = new ArrayBuffer(176);
+    const data = new ArrayBuffer(192);
     const f = new Float32Array(data);
     const u = new Uint32Array(data);
     f.set(viewProj, 0);
@@ -808,6 +1068,7 @@ export class SurfelCloud {
         ? { ...defaultTuning, minPixels: 0.5 }
         : this.tuning;
     f.set([t.radiusScale, t.billboard ? 1 : 0, t.cull, t.minPixels], 40);
+    u[44] = this.levelBuild;
     this.device.queue.writeBuffer(target, 0, data);
   }
 
