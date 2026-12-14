@@ -454,17 +454,15 @@ describe('SceneTreeController', () => {
       const stream = new ClientReadableStreamMock<SubscribeResponse>();
       vi.spyOn(client, 'subscribe').mockReturnValue(stream);
 
-      try {
-        await controller.connect(jwtProvider);
+      await controller.connect(jwtProvider);
 
-        stream.invokeOnStatus({
-          code: 1,
-          details: 'Testing',
-        } as unknown as Status);
+      stream.invokeOnStatus({
+        code: 1,
+        details: 'Testing',
+      } as unknown as Status);
 
-        const req = new SubscribeRequest();
-        expect(client.subscribe).toHaveBeenCalledWith(req, metadata);
-      } catch {}
+      const req = new SubscribeRequest();
+      expect(client.subscribe).toHaveBeenCalledWith(req, metadata);
 
       const pages = Array.from({ length: 10 })
         .map((_, page) => page)
