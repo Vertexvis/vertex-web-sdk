@@ -1471,4 +1471,62 @@ describe('SceneTreeController', () => {
       expect(rows.slice(0, 20).every((row) => row != null)).toBe(true);
     });
   });
+
+  describe('SceneTreeController.prototype.fetchMetadataKeys', () => {
+    it('returns column keys', async () => {
+      const key1 = new ColumnKey();
+      key1.setValue('key1');
+      const key2 = new ColumnKey();
+      key2.setValue('key2');
+      const columnRes = new GetAvailableColumnsResponse();
+      columnRes.setKeysList([key1, key2]);
+
+      const { controller, client } = createController(10);
+      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
+          createGetTreeResponse(10, 100),
+      );
+      vi.spyOn(client, 'getAvailableColumns').mockImplementation(
+          mockGrpcUnaryResult(columnRes),
+      );
+
+      await controller.connect(jwtProvider);
+
+      const res = await controller.fetchMetadataKeys();
+      expect(res).toEqual(['key1', 'key2']);
+    });
+  });
+
+  describe('SceneTreeController.prototype.setMetadataKeys', () => {
+    it('refetches pages in active rows with additional metadata values', async () => {
+      const { controller, stream } = createController(10);
+      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
+          createGetTreeResponse(10, 100),
+      );
+
+      await controller.connect(jwtProvider);
+      initiateHandshakeOnStream(stream);
+      await controller.updateActiveRowRange(0, 9);
+
+      const pendingRows = new Promise<Row[]>((resolve) => {
+        controller.onStateChange.on((state) => resolve(state.rows));
+      });
+
+      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
+          createGetTreeResponse(10, 100, (node) => {
+            node.setColumnsList(['val1', 'val2']);
+          }),
+      );
+      await controller.setMetadataKeys(['key1', 'key2']);
+
+      const rows = await pendingRows;
+      expect(
+          rows
+              .slice(0, 10)
+              .every(
+                  (row) =>
+                      row?.metadata.key1 === 'val1' && row.metadata.key2 === 'val2',
+              ),
+      ).toBe(true);
+    });
+  });
 });
