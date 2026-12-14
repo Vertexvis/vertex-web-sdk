@@ -50,7 +50,7 @@ export function mockGrpcUnaryResult(
   metadata: Metadata | undefined,
   callback: (err: RpcError, response: any) => void,
 ) => ClientReadableStream<any> {
-  return mockCancellableGrpcUnaryResult(result, timeout) as unknown as (
+  return mockCancellableGrpcUnaryResult(result, timeout) as (
     request: any,
     metadata: Metadata | undefined,
     callback: (err: RpcError, response: any) => void,
@@ -71,7 +71,7 @@ export function mockGrpcUnaryError(
     setTimeout(() => {
       handler(error);
     }, timeout);
-  }) as unknown as (
+  }) as (
     request: any,
     metadata: Metadata | undefined,
     callback: (err: RpcError, response: any) => void,
