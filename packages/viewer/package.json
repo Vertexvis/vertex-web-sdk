@@ -82,7 +82,6 @@
     "@vertexvis/scene-view-protos": "^0.8.7",
     "@vertexvis/stream-api": "1.1.3",
     "@vertexvis/utils": "1.1.3",
-    "browser-headers": "^0.4.1",
     "change-case": "^5.4.4",
     "classnames": "^2.5.1",
     "date-fns": "^4.4.0",

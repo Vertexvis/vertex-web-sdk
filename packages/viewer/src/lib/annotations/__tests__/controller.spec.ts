@@ -1,8 +1,3 @@
-import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb',
-);
-
 import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import { Async, UUID } from '@vertexvis/utils';
 
@@ -29,7 +24,7 @@ describe(AnnotationController, () => {
       const { controller, client } = makeAnnotationController(jwt, deviceId);
 
       const expected = mockFetchAnnotationState(client);
-      (client.createSceneViewAnnotationSet as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'createSceneViewAnnotationSet').mockImplementation(
         mockGrpcUnaryResult(makeCreateSceneViewAnnotationSetResponse()),
       );
 
@@ -102,7 +97,7 @@ describe(AnnotationController, () => {
       const { controller, client } = makeAnnotationController(jwt, deviceId);
 
       const expected = mockFetchAnnotationState(client);
-      (client.deleteSceneViewAnnotationSet as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'deleteSceneViewAnnotationSet').mockImplementation(
         mockGrpcUnaryResult(makeDeleteSceneViewAnnotationSetResponse()),
       );
 
@@ -144,12 +139,13 @@ function mockFetchAnnotationState(client: SceneViewAPIClient): AnnotationState {
   const ann1 = makeSceneAnnotation({ id: annId1 });
   const ann2 = makeSceneAnnotation({ id: annId2 });
 
-  (client.listSceneViewAnnotationSets as Mock).mockImplementationOnce(
+  vi.spyOn(client, 'listSceneViewAnnotationSets').mockImplementationOnce(
     mockGrpcUnaryResult(
       makeListSceneViewAnnotationSetsResponse(annotationSets),
     ),
   );
-  (client.listSceneAnnotations as Mock)
+
+  vi.spyOn(client, 'listSceneAnnotations')
     .mockImplementationOnce(
       mockGrpcUnaryResult(makeListSceneAnnotationsResponse([ann1])),
     )

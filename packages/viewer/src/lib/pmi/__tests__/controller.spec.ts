@@ -1,8 +1,3 @@
-import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb',
-);
-
 import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 
 import { mockGrpcUnaryResult, random } from '../../../testing';
@@ -19,7 +14,7 @@ describe(PmiController, () => {
       const { controller, client } = makePmiController(jwt, deviceId);
       const expected = makeListPmiAnnotationsResponse();
 
-      (client.listPmiAnnotations as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'listPmiAnnotations').mockImplementation(
         mockGrpcUnaryResult(expected),
       );
 

@@ -1254,7 +1254,7 @@ export class SceneTreeController {
     return [pageStart, pageEnd];
   }
 
-  private async fetchTree(
+  public async fetchTree(
     offset: number,
     limit: number,
     jwtProvider: () => Promise<string>,

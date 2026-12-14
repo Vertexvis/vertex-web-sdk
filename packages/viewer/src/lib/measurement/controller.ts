@@ -160,7 +160,7 @@ export class MeasurementController {
     }
   }
 
-  private async highlightEntities(
+  protected async highlightEntities(
     previous: MeasurementEntity[],
     entities: MeasurementEntity[],
   ): Promise<void> {

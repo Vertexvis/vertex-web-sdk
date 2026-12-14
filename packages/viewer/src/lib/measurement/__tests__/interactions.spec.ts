@@ -1,7 +1,3 @@
-import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb',
-);
 vi.mock('@vertexvis/stream-api');
 
 import { Vector3 } from '@vertexvis/geometry';
@@ -9,6 +5,7 @@ import { MeasurementResult } from '@vertexvis/scene-view-protos/core/protos/meas
 import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import { StreamApi } from '@vertexvis/stream-api';
 import { Async } from '@vertexvis/utils';
+import { Mock } from 'vitest';
 
 import {
   eventually,
@@ -158,6 +155,9 @@ describe(MeasurementInteractionHandler, () => {
     (api.hitItems as Mock).mockResolvedValue([]);
     const addEntities = vi.spyOn(controller, 'addEntity');
     const clearEntities = vi.spyOn(controller, 'clearEntities');
+    vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+      return;
+    });
 
     const down = new MouseEvent('pointerdown', { clientX: 0, clientY: 0 });
     const move = new MouseEvent('pointermove', { clientX: 10, clientY: 10 });
@@ -197,8 +197,11 @@ describe(MeasurementInteractionHandler, () => {
   function mockMeasureResponse(
     result: MeasurementResult = makeMinimumDistanceResult(),
   ): void {
-    (client.measure as Mock).mockImplementation(
+    vi.spyOn(client, 'measure').mockImplementation(
       mockGrpcUnaryResult(makeMeasureResponse(result)),
+    );
+    vi.spyOn(controller, 'highlightEntities').mockImplementation(async () =>
+      console.log('hello'),
     );
   }
 
