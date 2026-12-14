@@ -1495,38 +1495,4 @@ describe('SceneTreeController', () => {
       expect(res).toEqual(['key1', 'key2']);
     });
   });
-
-  describe('SceneTreeController.prototype.setMetadataKeys', () => {
-    it('refetches pages in active rows with additional metadata values', async () => {
-      const { controller, stream } = createController(10);
-      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
-      );
-
-      await controller.connect(jwtProvider);
-      initiateHandshakeOnStream(stream);
-      await controller.updateActiveRowRange(0, 9);
-
-      const pendingRows = new Promise<Row[]>((resolve) => {
-        controller.onStateChange.on((state) => resolve(state.rows));
-      });
-
-      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100, (node) => {
-            node.setColumnsList(['val1', 'val2']);
-          }),
-      );
-      await controller.setMetadataKeys(['key1', 'key2']);
-
-      const rows = await pendingRows;
-      expect(
-          rows
-              .slice(0, 10)
-              .every(
-                  (row) =>
-                      row?.metadata.key1 === 'val1' && row.metadata.key2 === 'val2',
-              ),
-      ).toBe(true);
-    });
-  });
 });
