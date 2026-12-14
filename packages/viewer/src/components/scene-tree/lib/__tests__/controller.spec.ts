@@ -1282,7 +1282,8 @@ describe('SceneTreeController', () => {
       req.setExactMatch(false);
       req.setRemoveHiddenItems(false);
 
-      await controller.filter(term);
+      // Don't await the first filter
+      controller.filter(term);
 
       const secondFilterRes = new FilterResponse();
       secondFilterRes.setNumberOfResults(10);
