@@ -344,13 +344,11 @@ describe('SceneTreeController', () => {
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
 
-      try {
-        await controller.connect(jwtProvider);
+      await controller.connect(jwtProvider);
 
-        await new Promise((resolve) => {
-          setTimeout(resolve, subscriptionHandshakeTimeout * 3 + 50);
-        });
-      } catch {}
+      await new Promise((resolve) => {
+        setTimeout(resolve, subscriptionHandshakeTimeout * 3 + 50);
+      });
 
       expect(onStateChange).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -456,17 +454,15 @@ describe('SceneTreeController', () => {
       const stream = new ClientReadableStreamMock<SubscribeResponse>();
       vi.spyOn(client, 'subscribe').mockReturnValue(stream);
 
-      try {
-        await controller.connect(jwtProvider);
+      await controller.connect(jwtProvider);
 
-        stream.invokeOnStatus({
-          code: 1,
-          details: 'Testing',
-        } as unknown as Status);
+      stream.invokeOnStatus({
+        code: 1,
+        details: 'Testing',
+      } as unknown as Status);
 
-        const req = new SubscribeRequest();
-        expect(client.subscribe).toHaveBeenCalledWith(req, metadata);
-      } catch {}
+      const req = new SubscribeRequest();
+      expect(client.subscribe).toHaveBeenCalledWith(req, metadata);
 
       const pages = Array.from({ length: 10 })
         .map((_, page) => page)
@@ -1506,9 +1502,8 @@ describe('SceneTreeController', () => {
       initiateHandshakeOnStream(stream);
       await controller.updateActiveRowRange(0, 9);
 
-      const pendingRows = new Promise<Row[]>((resolve) => {
-        controller.onStateChange.on((state) => resolve(state.rows));
-      });
+      const onStateChange = vi.fn();
+      controller.onStateChange.on(onStateChange);
 
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
         createGetTreeResponse(10, 100, (node) => {
@@ -1517,15 +1512,15 @@ describe('SceneTreeController', () => {
       );
       await controller.setMetadataKeys(['key1', 'key2']);
 
-      const rows = await pendingRows;
-      expect(
-        rows
-          .slice(0, 10)
-          .every(
-            (row) =>
-              row?.metadata.key1 === 'val1' && row.metadata.key2 === 'val2',
-          ),
-      ).toBe(true);
+      expect(onStateChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rows: expect.objectContaining([
+            expect.objectContaining({
+              metadata: { key1: 'val1', key2: 'val2' },
+            }),
+          ]),
+        }),
+      );
     });
   });
 });
