@@ -276,12 +276,10 @@ describe('SceneTreeController', () => {
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
 
-      try {
-        const connectPromise = controller.connect(jwtProvider);
-        controller.cancel();
+      const connectPromise = controller.connect(jwtProvider);
+      controller.cancel();
 
-        await expect(connectPromise).resolves.not.toThrow();
-      } catch {}
+      await expect(connectPromise).resolves.not.toThrow();
 
       expect(onStateChange).not.toHaveBeenCalledWith(
         expect.objectContaining({
