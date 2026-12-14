@@ -200,9 +200,9 @@ describe(MeasurementInteractionHandler, () => {
     vi.spyOn(client, 'measure').mockImplementation(
       mockGrpcUnaryResult(makeMeasureResponse(result)),
     );
-    vi.spyOn(controller, 'highlightEntities').mockImplementation(async () =>
-      console.log('hello'),
-    );
+    vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+      return;
+    });
   }
 
   async function tap(
