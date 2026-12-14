@@ -21,10 +21,12 @@ import {
   FilterResponse,
   GetAvailableColumnsResponse,
   Handshake,
+  LocateItemResponse,
   SubscribeRequest,
   SubscribeResponse,
 } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
 import { Async } from '@vertexvis/utils';
+import { UInt64Value } from 'google-protobuf/google/protobuf/wrappers_pb';
 import { ClientReadableStream, RpcError, Status, StatusCode } from 'grpc-web';
 import { sign } from 'jsonwebtoken';
 
@@ -251,7 +253,7 @@ describe('SceneTreeController', () => {
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
 
-      await expect(controller.connect(jwtProvider)).rejects.toThrowError();
+      await expect(controller.connect(jwtProvider)).rejects.toThrow('oops');
 
       expect(onStateChange).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -578,9 +580,6 @@ describe('SceneTreeController', () => {
           // Prevent subscriptions from retrying during these tests
           subscriptionHandshakeGracePeriodInMs: 100000,
         });
-        result.client.getTree = vi.fn((_, __, ___) =>
-          mockGrpcUnaryResultGetTree(createGetTreeResponse(100, 100)),
-        );
         vi.spyOn(result.controller, 'fetchTree').mockResolvedValue(
           createGetTreeResponse(100, 100),
         );
@@ -632,7 +631,7 @@ describe('SceneTreeController', () => {
       it('uses a custom throttle duration', async () => {
         const { controller, stream } = await connectWithThrottle(50);
 
-        // Expect only a single GetTree request before the throttle window has expired
+        // Expect only a single FetchTree request before the throttle window has expired
         sendListChange(stream);
         sendListChange(stream);
         await vi.advanceTimersByTimeAsync(49);
@@ -916,9 +915,9 @@ describe('SceneTreeController', () => {
       );
       await controller.connect(jwtProvider);
 
-      return expect(
-        controller.collapseNode(random.guid()),
-      ).rejects.toThrowError();
+      await expect(controller.collapseNode(random.guid())).rejects.toThrow(
+        'oops',
+      );
     });
 
     it('throws if grpc error and result are null', async () => {
@@ -935,9 +934,9 @@ describe('SceneTreeController', () => {
       );
       await controller.connect(jwtProvider);
 
-      return expect(
-        controller.collapseNode(random.guid()),
-      ).rejects.toThrowError();
+      await expect(controller.collapseNode(random.guid())).rejects.toThrow(
+        'Invalid response. Both error and result are null',
+      );
     });
   });
 
@@ -1386,6 +1385,34 @@ describe('SceneTreeController', () => {
 
       const range = controller.getPageIndexesForRange(-1, 101);
       expect(range).toEqual([0, 9]);
+    });
+  });
+
+  describe('SceneTreeController.prototype.expandParentNodes', () => {
+    it('reloads tree if call responds with require reload', async () => {
+      const { controller, client } = createController(10);
+      const mockFetchTree = vi
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(10, 100));
+
+      const index = new UInt64Value();
+      index.setValue(0);
+      const locateRes = new LocateItemResponse();
+      locateRes.setLocatedIndex(index);
+      locateRes.setRequiresReload(true);
+
+      vi.spyOn(client, 'locateItem').mockImplementationOnce(
+        mockGrpcUnaryResult(locateRes),
+      );
+
+      await controller.connect(jwtProvider);
+      await controller.updateActiveRowRange(0, 9);
+
+      mockFetchTree.mockClear();
+      await controller.expandParentNodes('node-id');
+
+      expect(mockFetchTree).toHaveBeenCalledWith(0, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(10, 10, expect.anything());
     });
   });
 

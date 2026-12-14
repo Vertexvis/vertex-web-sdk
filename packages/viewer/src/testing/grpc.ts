@@ -1,7 +1,4 @@
-import {
-  GetTreeResponse,
-  LocateItemResponse,
-} from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
+import { GetTreeResponse } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
 import { ClientReadableStream, Metadata, RpcError, Status } from 'grpc-web';
 
 export function mockCancellableGrpcUnaryResult(
@@ -148,44 +145,6 @@ export function mockGrpcUnaryErrorGetTree(
         | ((err: RpcError) => void)
         | ((status: Metadata) => void)
         | ((response: GetTreeResponse) => void)
-        | (() => void),
-    ): void {},
-    cancel: () => {
-      clearTimeout(timer);
-      onCancel?.();
-    },
-  };
-}
-
-export function mockGrpcUnaryResultLocateItem(
-  result: LocateItemResponse,
-  timeout = 10,
-  onCancel?: VoidFunction,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): ClientReadableStream<LocateItemResponse> {
-  const timer = setTimeout(() => {
-    return result;
-  }, timeout);
-
-  return {
-    on(
-      _: 'status' | 'error' | 'data' | 'metadata' | 'end',
-      __:
-        | ((status: Status) => void)
-        | ((err: RpcError) => void)
-        | ((response: LocateItemResponse) => void)
-        | ((status: Metadata) => void)
-        | (() => void),
-    ): ClientReadableStream<LocateItemResponse> {
-      return new ClientReadableStream<LocateItemResponse>();
-    },
-    removeListener(
-      _: 'status' | 'error' | 'metadata' | 'data' | 'end',
-      __:
-        | ((status: Status) => void)
-        | ((err: RpcError) => void)
-        | ((status: Metadata) => void)
-        | ((response: LocateItemResponse) => void)
         | (() => void),
     ): void {},
     cancel: () => {
