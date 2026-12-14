@@ -45,7 +45,7 @@ export type UpdateCrossSectioningPayload = DeepRequired<
 
 export type UpdateModelViewPayload = DeepRequired<
   vertexvis.protobuf.stream.IUpdateModelViewPayload,
-  ['frameCorrelationId']
+  ['frameCorrelationId'] | ['annotationVisibility']
 >;
 
 export type HitItemsPayload = DeepRequired<

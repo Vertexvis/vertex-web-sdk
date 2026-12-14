@@ -13,6 +13,7 @@ import { toUuid2l } from '../mappers/uuid';
 import {
   mapItemModelViewOrThrow,
   mapListItemModelViewsResponseOrThrow,
+  mapModelViewAnnotationVisibilityOrThrow,
 } from './mapper';
 import { ModelViewListResponse } from './types';
 
@@ -20,6 +21,21 @@ export interface ListByItemOptions {
   hasAnnotations?: boolean;
   cursor?: string;
   size?: number;
+}
+
+export interface LoadModelViewOptions {
+  /**
+   * The IDs of the PMI annotations to show when the model view is loaded. All
+   * other annotations in the model view are hidden. IDs that do not belong to
+   * the model view are ignored.
+   *
+   * An empty array hides every annotation in the model view. When omitted,
+   * every annotation in the model view is shown.
+   *
+   * This option requires platform support. Platform versions without it
+   * ignore the option and show every annotation in the model view.
+   */
+  visibleAnnotationIds?: UUID.UUID[];
 }
 
 /**
@@ -79,13 +95,28 @@ export class ModelViewController {
    *
    * @param sceneItemId The ID of the scene item this model view is being loaded for.
    * @param modelViewId The ID of the model view to load.
+   * @param options Options to configure loading of the model view.
    */
   public async load(
     sceneItemId: UUID.UUID,
     modelViewId: UUID.UUID,
+    { visibleAnnotationIds }: LoadModelViewOptions = {},
   ): Promise<void> {
     const itemModelView = mapItemModelViewOrThrow({ modelViewId, sceneItemId });
-    this.stream.updateModelView({ itemModelView }, true);
+
+    // The annotation visibility is only added to the payload when requested.
+    // Its presence is meaningful, as an empty list hides every annotation.
+    const payload =
+      visibleAnnotationIds != null
+        ? {
+            itemModelView,
+            annotationVisibility: mapModelViewAnnotationVisibilityOrThrow({
+              visibleAnnotationIds,
+            }),
+          }
+        : { itemModelView };
+
+    this.stream.updateModelView(payload, true);
   }
 
   /**

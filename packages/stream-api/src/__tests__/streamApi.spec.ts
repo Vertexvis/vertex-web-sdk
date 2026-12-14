@@ -547,6 +547,69 @@ describe(StreamApi, () => {
       expect(send).not.toHaveBeenCalled();
     });
   });
+
+  describe('updateModelView', () => {
+    const itemModelView = {
+      sceneItemId: { msb: 1, lsb: 2 },
+      modelViewId: { msb: 3, lsb: 4 },
+    };
+
+    function nextSentUpdateModelView():
+      vertexvis.protobuf.stream.IUpdateModelViewPayload | null | undefined {
+      const message = ws.nextSent((d) => decode(d as Uint8Array));
+      return message.request?.updateModelView;
+    }
+
+    it('can send the model view without an annotationVisibility', () => {
+      streamApi.updateModelView({ itemModelView }, false);
+
+      const payload = nextSentUpdateModelView();
+      expect(payload).toMatchObject({ itemModelView: expect.anything() });
+      // `expect.anything()` does not match `null` or `undefined`, so this
+      // asserts the decoded message has no annotation visibility.
+      expect(payload).not.toMatchObject({
+        annotationVisibility: expect.anything(),
+      });
+    });
+
+    it('sends list of visibleAnnotationIds', () => {
+      streamApi.updateModelView(
+        {
+          itemModelView,
+          annotationVisibility: {
+            visibleAnnotationIds: [
+              { msb: 5, lsb: 6 },
+              { msb: 7, lsb: 8 },
+            ],
+          },
+        },
+        false,
+      );
+
+      const payload = nextSentUpdateModelView();
+      expect(
+        payload?.annotationVisibility?.visibleAnnotationIds?.map((id) => [
+          id.msb?.toString(),
+          id.lsb?.toString(),
+        ]),
+      ).toEqual([
+        ['5', '6'],
+        ['7', '8'],
+      ]);
+    });
+
+    it('can send an annotationVisibility with empty array of visibleAnnotationIds', () => {
+      streamApi.updateModelView(
+        { itemModelView, annotationVisibility: { visibleAnnotationIds: [] } },
+        false,
+      );
+
+      const payload = nextSentUpdateModelView();
+      expect(payload?.annotationVisibility).toEqual({
+        visibleAnnotationIds: [],
+      });
+    });
+  });
 });
 
 function mockRequestId(): string {

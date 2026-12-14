@@ -8,6 +8,7 @@ import { UUID } from '@vertexvis/utils';
 import { mockGrpcUnaryResult } from '../../../testing';
 import { makeListItemModelViewsResponse } from '../../../testing/modelViews';
 import { random } from '../../../testing/random';
+import { fromPbJsUuid2l, toPbJsUuid2l } from '../../mappers';
 import { ModelViewController } from '../controller';
 import {
   mapItemModelViewOrThrow,
@@ -53,6 +54,79 @@ describe(ModelViewController, () => {
         true,
       );
     });
+
+    it('sends only the model view when no options are provided', async () => {
+      const { controller, streamApi } = makeModelViewController(jwt, deviceId);
+
+      await controller.load(sceneItemId, modelViewId);
+
+      const [payload, withResponse] = lastUpdateModelViewCall(streamApi);
+      expect(payload).toStrictEqual({ itemModelView });
+      expect(payload).not.toHaveProperty('annotationVisibility');
+      expect(withResponse).toBe(true);
+    });
+
+    it('sends only the model view when visibleAnnotationIds are undefined', async () => {
+      const { controller, streamApi } = makeModelViewController(jwt, deviceId);
+
+      await controller.load(sceneItemId, modelViewId, {});
+      const [emptyOptionsPayload] = lastUpdateModelViewCall(streamApi);
+      expect(emptyOptionsPayload).toStrictEqual({ itemModelView });
+      expect(emptyOptionsPayload).not.toHaveProperty('annotationVisibility');
+
+      await controller.load(sceneItemId, modelViewId, {
+        visibleAnnotationIds: undefined,
+      });
+      const [undefinedIdsPayload] = lastUpdateModelViewCall(streamApi);
+      expect(undefinedIdsPayload).toStrictEqual({ itemModelView });
+      expect(undefinedIdsPayload).not.toHaveProperty('annotationVisibility');
+    });
+
+    it('sends the visibleAnnotationIds when provided', async () => {
+      const { controller, streamApi } = makeModelViewController(jwt, deviceId);
+      const visibleAnnotationIds = [UUID.create(), UUID.create()];
+
+      await controller.load(sceneItemId, modelViewId, { visibleAnnotationIds });
+
+      const [payload, withResponse] = lastUpdateModelViewCall(streamApi);
+      expect(payload).toStrictEqual({
+        itemModelView,
+        annotationVisibility: {
+          visibleAnnotationIds: visibleAnnotationIds.map(toPbJsUuid2l),
+        },
+      });
+      expect(
+        payload.annotationVisibility?.visibleAnnotationIds?.map(fromPbJsUuid2l),
+      ).toEqual(visibleAnnotationIds);
+      expect(withResponse).toBe(true);
+    });
+
+    it('sends an empty annotationVisibility when the visibleAnnotationIds are empty', async () => {
+      const { controller, streamApi } = makeModelViewController(jwt, deviceId);
+
+      await controller.load(sceneItemId, modelViewId, {
+        visibleAnnotationIds: [],
+      });
+
+      const [payload] = lastUpdateModelViewCall(streamApi);
+      expect(payload).toStrictEqual({
+        itemModelView,
+        annotationVisibility: { visibleAnnotationIds: [] },
+      });
+    });
+
+    it('rejects without sending a request when a visibleAnnotationId is invalid', async () => {
+      const { controller, streamApi } = makeModelViewController(jwt, deviceId);
+      const callCount = (streamApi.updateModelView as Mock).mock.calls.length;
+
+      await expect(
+        controller.load(sceneItemId, modelViewId, {
+          visibleAnnotationIds: [UUID.create(), 'not-a-uuid'],
+        }),
+      ).rejects.toThrow();
+
+      expect(streamApi.updateModelView).toHaveBeenCalledTimes(callCount);
+    });
   });
 
   describe(ModelViewController.prototype.unload, () => {
@@ -89,5 +163,15 @@ describe(ModelViewController, () => {
       ),
       streamApi,
     };
+  }
+
+  function lastUpdateModelViewCall(
+    streamApi: StreamApi,
+  ): Parameters<StreamApi['updateModelView']> {
+    const call = (streamApi.updateModelView as Mock).mock.lastCall;
+    if (call == null) {
+      throw new Error('Expected updateModelView to have been called.');
+    }
+    return call as Parameters<StreamApi['updateModelView']>;
   }
 });

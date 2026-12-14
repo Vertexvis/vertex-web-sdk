@@ -175,6 +175,99 @@ to reflect the state captured by the model view, including camera orientation an
 </html>
 ```
 
+### Controlling Annotation Visibility
+
+By default, loading a model view shows every annotation in that model view. The `visibleAnnotationIds`
+option can be used to show only some of them. The annotations with the provided IDs will be visible,
+and every other annotation in the model view will be hidden. This visibility is applied together with
+the model view, so the hidden annotations are not displayed at any point while the model view loads.
+IDs that do not belong to the model view are ignored.
+
+Passing an empty array hides every annotation in the model view. Omitting the option shows every
+annotation.
+
+**Note:** This option requires platform support. Platform versions without this support ignore the
+option and show every annotation in the model view.
+
+**Example:** Loading a model view and showing only specific annotations.
+
+```html
+<html>
+  <body>
+    <vertex-viewer
+      id="viewer"
+      src="urn:vertex:stream-key:my-key"
+    ></vertex-viewer>
+
+    <script type="module">
+      async function main() {
+        const viewer = document.querySelector('#viewer');
+
+        viewer.addEventListener('sceneReady', async () => {
+          const sceneItemId = 'scene-item-id';
+          const modelViewId = 'model-view-id';
+
+          // Only the annotation with this ID will be visible. Use an empty array
+          // to load the model view with every annotation hidden.
+          await viewer.modelViews.load(sceneItemId, modelViewId, {
+            visibleAnnotationIds: ['annotation-id'],
+          });
+        });
+      }
+
+      main();
+    </script>
+  </body>
+</html>
+```
+
+Annotations that were hidden when the model view was loaded can be shown later by performing
+a `show` operation through the scene.
+
+**Example:** Showing an annotation that was hidden when the model view was loaded.
+
+```html
+<html>
+  <body>
+    <vertex-viewer
+      id="viewer"
+      src="urn:vertex:stream-key:my-key"
+    ></vertex-viewer>
+    <button id="show">Show Annotation</button>
+
+    <script type="module">
+      async function main() {
+        const viewer = document.querySelector('#viewer');
+        const show = document.querySelector('#show');
+
+        const sceneItemId = 'scene-item-id';
+        const modelViewId = 'model-view-id';
+        const hiddenAnnotationId = 'hidden-annotation-id';
+
+        show.addEventListener('click', async () => {
+          const scene = await viewer.scene();
+          await scene
+            .elements((op) => [
+              op.annotations
+                .where((q) => q.withAnnotationId(hiddenAnnotationId))
+                .show(),
+            ])
+            .execute();
+        });
+
+        viewer.addEventListener('sceneReady', async () => {
+          await viewer.modelViews.load(sceneItemId, modelViewId, {
+            visibleAnnotationIds: ['annotation-id'],
+          });
+        });
+      }
+
+      main();
+    </script>
+  </body>
+</html>
+```
+
 ## Unloading a Model View
 
 The `unload` method removes any previously loaded model view and clears any loaded annotations.
