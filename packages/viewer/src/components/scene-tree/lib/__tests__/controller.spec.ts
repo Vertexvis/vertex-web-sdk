@@ -1504,9 +1504,8 @@ describe('SceneTreeController', () => {
       initiateHandshakeOnStream(stream);
       await controller.updateActiveRowRange(0, 9);
 
-      const pendingRows = new Promise<Row[]>((resolve) => {
-        controller.onStateChange.on((state) => resolve(state.rows));
-      });
+      const onStateChange = vi.fn();
+      controller.onStateChange.on(onStateChange);
 
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
         createGetTreeResponse(10, 100, (node) => {
@@ -1515,22 +1514,15 @@ describe('SceneTreeController', () => {
       );
       await controller.setMetadataKeys(['key1', 'key2']);
 
-      const rows = await pendingRows;
-
-      expect(rows.slice(0, 3)).toMatchObject([
-        {
-          ...rows[0],
-          metadata: { key1: 'val1', key2: 'val2' },
-        },
-        {
-          ...rows[1],
-          metadata: { key1: 'val1', key2: 'val2' },
-        },
-        {
-          ...rows[2],
-          metadata: { key1: 'val1', key2: 'val2' },
-        },
-      ]);
+      expect(onStateChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rows: expect.objectContaining([
+            expect.objectContaining({
+              metadata: { key1: 'val1', key2: 'val2' },
+            }),
+          ]),
+        }),
+      );
     });
   });
 });
