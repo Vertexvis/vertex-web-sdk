@@ -344,13 +344,11 @@ describe('SceneTreeController', () => {
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
 
-      try {
-        await controller.connect(jwtProvider);
+      await controller.connect(jwtProvider);
 
-        await new Promise((resolve) => {
-          setTimeout(resolve, subscriptionHandshakeTimeout * 3 + 50);
-        });
-      } catch {}
+      await new Promise((resolve) => {
+        setTimeout(resolve, subscriptionHandshakeTimeout * 3 + 50);
+      });
 
       expect(onStateChange).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -950,10 +948,10 @@ describe('SceneTreeController', () => {
     it('makes call to expand node', async () => {
       const { controller, client } = createController(100);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(100, 100),
+        createGetTreeResponse(100, 100),
       );
       vi.spyOn(client, 'expandNode').mockImplementation(
-          mockGrpcUnaryResult(new ExpandNodeResponse()),
+        mockGrpcUnaryResult(new ExpandNodeResponse()),
       );
       await controller.connect(jwtProvider);
 
@@ -965,9 +963,9 @@ describe('SceneTreeController', () => {
 
       await controller.expandNode(nodeId.getHex());
       expect(client.expandNode).toHaveBeenCalledWith(
-          req,
-          metadata,
-          expect.anything(),
+        req,
+        metadata,
+        expect.anything(),
       );
     });
   });
@@ -976,10 +974,10 @@ describe('SceneTreeController', () => {
     it('makes call to expand all nodes', async () => {
       const { controller, client } = createController(100);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(100, 100),
+        createGetTreeResponse(100, 100),
       );
       vi.spyOn(client, 'expandAll').mockImplementation(
-          mockGrpcUnaryResult(new ExpandAllResponse()),
+        mockGrpcUnaryResult(new ExpandAllResponse()),
       );
 
       await controller.connect(jwtProvider);
@@ -987,9 +985,9 @@ describe('SceneTreeController', () => {
       const req = new ExpandAllRequest();
       await controller.expandAll();
       expect(client.expandAll).toHaveBeenCalledWith(
-          req,
-          metadata,
-          expect.anything(),
+        req,
+        metadata,
+        expect.anything(),
       );
     });
   });
@@ -998,19 +996,19 @@ describe('SceneTreeController', () => {
     it('makes call to collapse all nodes', async () => {
       const { controller, client } = createController(100);
       controller.fetchTree = vi.fn(async (_, __, ___) =>
-          createGetTreeResponse(100, 100),
+        createGetTreeResponse(100, 100),
       );
       vi.spyOn(client, 'collapseAll').mockImplementationOnce(
-          mockGrpcUnaryResult(new CollapseAllResponse()),
+        mockGrpcUnaryResult(new CollapseAllResponse()),
       );
       await controller.connect(jwtProvider);
 
       const req = new CollapseAllRequest();
       await controller.collapseAll();
       expect(client.collapseAll).toHaveBeenCalledWith(
-          req,
-          metadata,
-          expect.anything(),
+        req,
+        metadata,
+        expect.anything(),
       );
     });
   });
@@ -1019,8 +1017,8 @@ describe('SceneTreeController', () => {
     it('does nothing if index is outside bounds', async () => {
       const { controller } = createController(100);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(100, 100));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(100, 100));
 
       await controller.connect(jwtProvider);
 
@@ -1033,8 +1031,8 @@ describe('SceneTreeController', () => {
     it('does nothing if page exists at index', async () => {
       const { controller } = createController(100);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(1, 1));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(1, 1));
 
       await controller.connect(jwtProvider);
       await controller.fetchPage(0);
@@ -1045,8 +1043,8 @@ describe('SceneTreeController', () => {
     it('fetches page with correct offset', async () => {
       const { controller } = createController(100);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(1, 1));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(1, 1));
 
       await controller.connect(jwtProvider);
 
@@ -1064,8 +1062,8 @@ describe('SceneTreeController', () => {
       const getTree2 = createGetTreeResponse(10, 100);
 
       vi.spyOn(client, 'getTree')
-          .mockImplementationOnce(mockGrpcUnaryResult(getTree1))
-          .mockImplementationOnce(mockGrpcUnaryResult(getTree2));
+        .mockImplementationOnce(mockGrpcUnaryResult(getTree1))
+        .mockImplementationOnce(mockGrpcUnaryResult(getTree2));
 
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
@@ -1073,25 +1071,25 @@ describe('SceneTreeController', () => {
       await controller.connect(jwtProvider);
 
       expect(onStateChange).toHaveBeenCalledWith(
-          expect.objectContaining({
-            rows: [
-              ...fromNodeProto(0, getTree1.getItemsList(), []),
-              ...new Array(90),
-            ],
-            totalRows: 100,
-          }),
+        expect.objectContaining({
+          rows: [
+            ...fromNodeProto(0, getTree1.getItemsList(), []),
+            ...new Array(90),
+          ],
+          totalRows: 100,
+        }),
       );
 
       await controller.fetchPage(1);
       expect(onStateChange).toHaveBeenCalledWith(
-          expect.objectContaining({
-            rows: [
-              ...fromNodeProto(0, getTree1.getItemsList(), []),
-              ...fromNodeProto(10, getTree2.getItemsList(), []),
-              ...new Array(80),
-            ],
-            totalRows: 100,
-          }),
+        expect.objectContaining({
+          rows: [
+            ...fromNodeProto(0, getTree1.getItemsList(), []),
+            ...fromNodeProto(10, getTree2.getItemsList(), []),
+            ...new Array(80),
+          ],
+          totalRows: 100,
+        }),
       );
     });
 
@@ -1105,7 +1103,7 @@ describe('SceneTreeController', () => {
 
       const { controller, client } = createController(100);
       vi.spyOn(client, 'getTree').mockImplementationOnce(
-          mockGrpcUnaryError(error),
+        mockGrpcUnaryError(error),
       );
 
       await expect(controller.connect(jwtProvider)).rejects.toMatchObject({
@@ -1116,13 +1114,12 @@ describe('SceneTreeController', () => {
     });
   });
 
-
   describe('SceneTreeController.prototype.fetchPageAtOffset', () => {
     it('does nothing if index is outside bounds', async () => {
       const { controller } = createController(10);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(10, 100));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(10, 100));
 
       await controller.connect(jwtProvider);
 
@@ -1135,8 +1132,8 @@ describe('SceneTreeController', () => {
     it('fetches the correct page from given offset', async () => {
       const { controller } = createController(10);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(10, 100));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(10, 100));
 
       await controller.connect(jwtProvider);
 
@@ -1151,8 +1148,8 @@ describe('SceneTreeController', () => {
     it('constrains range', async () => {
       const { controller } = createController(10);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(10, 100));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(10, 100));
 
       await controller.connect(jwtProvider);
 
@@ -1175,8 +1172,8 @@ describe('SceneTreeController', () => {
       const { controller } = createController(10);
 
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(10, 100));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(10, 100));
 
       await controller.connect(jwtProvider);
       mockFetchTree.mockClear();
@@ -1194,13 +1191,13 @@ describe('SceneTreeController', () => {
     it('defaults to including full tree and non-exact match', async () => {
       const { controller, client } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       const filterRes = new FilterResponse();
       filterRes.setNumberOfResults(5);
       vi.spyOn(client, 'filter').mockImplementation(
-          mockGrpcUnaryResult(filterRes),
+        mockGrpcUnaryResult(filterRes),
       );
 
       const onStateChange = vi.fn();
@@ -1216,27 +1213,27 @@ describe('SceneTreeController', () => {
       await controller.filter(term);
 
       expect(client.filter).toHaveBeenCalledWith(
-          req,
-          metadata,
-          expect.anything(),
+        req,
+        metadata,
+        expect.anything(),
       );
       expect(onStateChange).toHaveBeenCalledWith(
-          expect.objectContaining({
-            totalFilteredRows: 5,
-          }),
+        expect.objectContaining({
+          totalFilteredRows: 5,
+        }),
       );
     });
 
     it('does not filter whole tree when include collapsed is false', async () => {
       const { controller, client } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       const filterRes = new FilterResponse();
       filterRes.setNumberOfResults(5);
       vi.spyOn(client, 'filter').mockImplementation(
-          mockGrpcUnaryResult(filterRes),
+        mockGrpcUnaryResult(filterRes),
       );
 
       await controller.connect(jwtProvider);
@@ -1256,27 +1253,27 @@ describe('SceneTreeController', () => {
       });
 
       expect(client.filter).toHaveBeenCalledWith(
-          req,
-          metadata,
-          expect.anything(),
+        req,
+        metadata,
+        expect.anything(),
       );
       expect(onStateChange).toHaveBeenCalledWith(
-          expect.objectContaining({
-            totalFilteredRows: 5,
-          }),
+        expect.objectContaining({
+          totalFilteredRows: 5,
+        }),
       );
     });
 
     it('cancels in-flight filter requests when a new request is made', async () => {
       const { controller, client } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       const filterRes = new FilterResponse();
       filterRes.setNumberOfResults(5);
       vi.spyOn(client, 'filter').mockImplementationOnce(
-          mockGrpcUnaryResult(filterRes),
+        mockGrpcUnaryResult(filterRes),
       );
 
       const onStateChange = vi.fn();
@@ -1294,20 +1291,20 @@ describe('SceneTreeController', () => {
       const secondFilterRes = new FilterResponse();
       secondFilterRes.setNumberOfResults(10);
       vi.spyOn(client, 'filter').mockImplementationOnce(
-          mockGrpcUnaryResult(secondFilterRes),
+        mockGrpcUnaryResult(secondFilterRes),
       );
 
       await controller.filter(term);
 
       expect(client.filter).toHaveBeenCalledWith(
-          req,
-          metadata,
-          expect.anything(),
+        req,
+        metadata,
+        expect.anything(),
       );
       expect(onStateChange).toHaveBeenCalledWith(
-          expect.objectContaining({
-            totalFilteredRows: 10,
-          }),
+        expect.objectContaining({
+          totalFilteredRows: 10,
+        }),
       );
     });
   });
@@ -1316,7 +1313,7 @@ describe('SceneTreeController', () => {
     it('returns page indices for pages that have been fetched', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1331,7 +1328,7 @@ describe('SceneTreeController', () => {
     it('removes pages that are furthest from start and end range', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1340,8 +1337,8 @@ describe('SceneTreeController', () => {
       controller.invalidatePagesOutsideRange(4, 5, 4);
 
       const pages = Array.from({ length: 10 })
-          .map((_, page) => page)
-          .filter((page) => controller.isPageLoaded(page));
+        .map((_, page) => page)
+        .filter((page) => controller.isPageLoaded(page));
 
       expect(pages).toEqual([3, 4, 5, 6]);
     });
@@ -1349,7 +1346,7 @@ describe('SceneTreeController', () => {
     it('does nothing if threshold is not met', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1358,8 +1355,8 @@ describe('SceneTreeController', () => {
       controller.invalidatePagesOutsideRange(4, 5, 10);
 
       const pages = Array.from({ length: 10 })
-          .map((_, page) => page)
-          .filter((page) => controller.isPageLoaded(page));
+        .map((_, page) => page)
+        .filter((page) => controller.isPageLoaded(page));
 
       expect(pages).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     });
@@ -1369,7 +1366,7 @@ describe('SceneTreeController', () => {
     it('constrains offset', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1384,7 +1381,7 @@ describe('SceneTreeController', () => {
     it('constrains ranges', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1399,8 +1396,8 @@ describe('SceneTreeController', () => {
     it('reloads tree if call responds with require reload', async () => {
       const { controller, client } = createController(10);
       const mockFetchTree = vi
-          .spyOn(controller, 'fetchTree')
-          .mockResolvedValue(createGetTreeResponse(10, 100));
+        .spyOn(controller, 'fetchTree')
+        .mockResolvedValue(createGetTreeResponse(10, 100));
 
       const index = new UInt64Value();
       index.setValue(0);
@@ -1409,7 +1406,7 @@ describe('SceneTreeController', () => {
       locateRes.setRequiresReload(true);
 
       vi.spyOn(client, 'locateItem').mockImplementationOnce(
-          mockGrpcUnaryResult(locateRes),
+        mockGrpcUnaryResult(locateRes),
       );
 
       await controller.connect(jwtProvider);
@@ -1427,7 +1424,7 @@ describe('SceneTreeController', () => {
     it('fetches pages in active rows that have not been fetched', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1451,7 +1448,7 @@ describe('SceneTreeController', () => {
     it('uses default values for start or end indices if NaN', async () => {
       const { controller } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
@@ -1483,10 +1480,10 @@ describe('SceneTreeController', () => {
 
       const { controller, client } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
       vi.spyOn(client, 'getAvailableColumns').mockImplementation(
-          mockGrpcUnaryResult(columnRes),
+        mockGrpcUnaryResult(columnRes),
       );
 
       await controller.connect(jwtProvider);
@@ -1500,19 +1497,40 @@ describe('SceneTreeController', () => {
     it('refetches pages in active rows with additional metadata values', async () => {
       const { controller, stream } = createController(10);
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100),
+        createGetTreeResponse(10, 100),
       );
 
       await controller.connect(jwtProvider);
       initiateHandshakeOnStream(stream);
       await controller.updateActiveRowRange(0, 9);
 
+      const pendingRows = new Promise<Row[]>((resolve) => {
+        controller.onStateChange.on((state) => resolve(state.rows));
+      });
+
       vi.spyOn(controller, 'fetchTree').mockResolvedValue(
-          createGetTreeResponse(10, 100, (node) => {
-            node.setColumnsList(['val1', 'val2']);
-          }),
+        createGetTreeResponse(10, 100, (node) => {
+          node.setColumnsList(['val1', 'val2']);
+        }),
       );
       await controller.setMetadataKeys(['key1', 'key2']);
+
+      const rows = await pendingRows;
+
+      expect(rows.slice(0, 3)).toMatchObject([
+        {
+          ...rows[0],
+          metadata: { key1: 'val1', key2: 'val2' },
+        },
+        {
+          ...rows[1],
+          metadata: { key1: 'val1', key2: 'val2' },
+        },
+        {
+          ...rows[2],
+          metadata: { key1: 'val1', key2: 'val2' },
+        },
+      ]);
     });
   });
 });
