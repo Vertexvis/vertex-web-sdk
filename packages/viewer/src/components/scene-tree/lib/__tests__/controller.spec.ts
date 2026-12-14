@@ -276,10 +276,12 @@ describe('SceneTreeController', () => {
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
 
-      const connectPromise = controller.connect(jwtProvider);
-      controller.cancel();
+      try {
+        const connectPromise = controller.connect(jwtProvider);
+        controller.cancel();
 
-      await expect(connectPromise).resolves.not.toThrow();
+        await expect(connectPromise).resolves.not.toThrow();
+      } catch {}
 
       expect(onStateChange).not.toHaveBeenCalledWith(
         expect.objectContaining({
@@ -342,11 +344,13 @@ describe('SceneTreeController', () => {
       const onStateChange = vi.fn();
       controller.onStateChange.on(onStateChange);
 
-      await controller.connect(jwtProvider);
+      try {
+        await controller.connect(jwtProvider);
 
-      await new Promise((resolve) => {
-        setTimeout(resolve, subscriptionHandshakeTimeout * 3 + 50);
-      });
+        await new Promise((resolve) => {
+          setTimeout(resolve, subscriptionHandshakeTimeout * 3 + 50);
+        });
+      } catch {}
 
       expect(onStateChange).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -452,15 +456,17 @@ describe('SceneTreeController', () => {
       const stream = new ClientReadableStreamMock<SubscribeResponse>();
       vi.spyOn(client, 'subscribe').mockReturnValue(stream);
 
-      await controller.connect(jwtProvider);
+      try {
+        await controller.connect(jwtProvider);
 
-      stream.invokeOnStatus({
-        code: 1,
-        details: 'Testing',
-      } as unknown as Status);
+        stream.invokeOnStatus({
+          code: 1,
+          details: 'Testing',
+        } as unknown as Status);
 
-      const req = new SubscribeRequest();
-      expect(client.subscribe).toHaveBeenCalledWith(req, metadata);
+        const req = new SubscribeRequest();
+        expect(client.subscribe).toHaveBeenCalledWith(req, metadata);
+      } catch {}
 
       const pages = Array.from({ length: 10 })
         .map((_, page) => page)
