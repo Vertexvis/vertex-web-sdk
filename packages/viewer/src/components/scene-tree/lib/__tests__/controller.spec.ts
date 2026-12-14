@@ -945,4 +945,246 @@ describe('SceneTreeController', () => {
       );
     });
   });
+
+  describe(SceneTreeController.prototype.expandNode, () => {
+    it('makes call to expand node', async () => {
+      const { controller, client } = createController(100);
+      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
+          createGetTreeResponse(100, 100),
+      );
+      vi.spyOn(client, 'expandNode').mockImplementation(
+          mockGrpcUnaryResult(new ExpandNodeResponse()),
+      );
+      await controller.connect(jwtProvider);
+
+      const nodeId = new Uuid();
+      nodeId.setHex(random.guid());
+
+      const req = new ExpandNodeRequest();
+      req.setNodeId(nodeId);
+
+      await controller.expandNode(nodeId.getHex());
+      expect(client.expandNode).toHaveBeenCalledWith(
+          req,
+          metadata,
+          expect.anything(),
+      );
+    });
+  });
+
+  describe('SceneTreeController.prototype.expandAll', () => {
+    it('makes call to expand all nodes', async () => {
+      const { controller, client } = createController(100);
+      vi.spyOn(controller, 'fetchTree').mockResolvedValue(
+          createGetTreeResponse(100, 100),
+      );
+      vi.spyOn(client, 'expandAll').mockImplementation(
+          mockGrpcUnaryResult(new ExpandAllResponse()),
+      );
+
+      await controller.connect(jwtProvider);
+
+      const req = new ExpandAllRequest();
+      await controller.expandAll();
+      expect(client.expandAll).toHaveBeenCalledWith(
+          req,
+          metadata,
+          expect.anything(),
+      );
+    });
+  });
+
+  describe('SceneTreeController.prototype.collapseAll', () => {
+    it('makes call to collapse all nodes', async () => {
+      const { controller, client } = createController(100);
+      controller.fetchTree = vi.fn(async (_, __, ___) =>
+          createGetTreeResponse(100, 100),
+      );
+      vi.spyOn(client, 'collapseAll').mockImplementationOnce(
+          mockGrpcUnaryResult(new CollapseAllResponse()),
+      );
+      await controller.connect(jwtProvider);
+
+      const req = new CollapseAllRequest();
+      await controller.collapseAll();
+      expect(client.collapseAll).toHaveBeenCalledWith(
+          req,
+          metadata,
+          expect.anything(),
+      );
+    });
+  });
+
+  describe('SceneTreeController.prototype.fetchPage', () => {
+    it('does nothing if index is outside bounds', async () => {
+      const { controller } = createController(100);
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(100, 100));
+
+      await controller.connect(jwtProvider);
+
+      await controller.fetchPage(-1);
+      await controller.fetchPage(1);
+
+      expect(mockFetchTree).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing if page exists at index', async () => {
+      const { controller } = createController(100);
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(1, 1));
+
+      await controller.connect(jwtProvider);
+      await controller.fetchPage(0);
+
+      expect(mockFetchTree).toHaveBeenCalledTimes(1);
+    });
+
+    it('fetches page with correct offset', async () => {
+      const { controller } = createController(100);
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(1, 1));
+
+      await controller.connect(jwtProvider);
+
+      const pager = new OffsetPager();
+      pager.setOffset(0);
+      pager.setLimit(100);
+
+      expect(mockFetchTree).toHaveBeenCalledWith(0, 100, expect.anything());
+    });
+
+    it('state change contains fetched rows and total count', async () => {
+      const { controller, client } = createController(10);
+
+      const getTree1 = createGetTreeResponse(10, 100);
+      const getTree2 = createGetTreeResponse(10, 100);
+
+      vi.spyOn(client, 'getTree')
+          .mockImplementationOnce(mockGrpcUnaryResult(getTree1))
+          .mockImplementationOnce(mockGrpcUnaryResult(getTree2));
+
+      const onStateChange = vi.fn();
+      controller.onStateChange.on(onStateChange);
+
+      await controller.connect(jwtProvider);
+
+      expect(onStateChange).toHaveBeenCalledWith(
+          expect.objectContaining({
+            rows: [
+              ...fromNodeProto(0, getTree1.getItemsList(), []),
+              ...new Array(90),
+            ],
+            totalRows: 100,
+          }),
+      );
+
+      await controller.fetchPage(1);
+      expect(onStateChange).toHaveBeenCalledWith(
+          expect.objectContaining({
+            rows: [
+              ...fromNodeProto(0, getTree1.getItemsList(), []),
+              ...fromNodeProto(10, getTree2.getItemsList(), []),
+              ...new Array(80),
+            ],
+            totalRows: 100,
+          }),
+      );
+    });
+
+    it('marks page as not loaded if request fails', async () => {
+      const error: RpcError = {
+        name: 'Failed',
+        code: StatusCode.ABORTED,
+        metadata: {},
+        message: 'Failed',
+      };
+
+      const { controller, client } = createController(100);
+      vi.spyOn(client, 'getTree').mockImplementationOnce(
+          mockGrpcUnaryError(error),
+      );
+
+      await expect(controller.connect(jwtProvider)).rejects.toMatchObject({
+        code: StatusCode.ABORTED,
+      });
+
+      expect(controller.isPageLoaded(0)).toBe(false);
+    });
+  });
+
+
+  describe('SceneTreeController.prototype.fetchPageAtOffset', () => {
+    it('does nothing if index is outside bounds', async () => {
+      const { controller } = createController(10);
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(10, 100));
+
+      await controller.connect(jwtProvider);
+
+      await controller.fetchPageAtOffset(-1);
+      await controller.fetchPageAtOffset(100);
+
+      expect(mockFetchTree).toHaveBeenCalledTimes(1);
+    });
+
+    it('fetches the correct page from given offset', async () => {
+      const { controller } = createController(10);
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(10, 100));
+
+      await controller.connect(jwtProvider);
+
+      await controller.fetchPageAtOffset(12);
+
+      expect(mockFetchTree).toHaveBeenCalledWith(0, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(10, 10, expect.anything());
+    });
+  });
+
+  describe('SceneTreeController.prototype.fetchRange', () => {
+    it('constrains range', async () => {
+      const { controller } = createController(10);
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(10, 100));
+
+      await controller.connect(jwtProvider);
+
+      mockFetchTree.mockClear();
+
+      await controller.fetchRange(-1, 101);
+
+      expect(mockFetchTree).toHaveBeenCalledWith(10, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(20, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(30, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(40, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(50, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(60, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(70, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(80, 10, expect.anything());
+      expect(mockFetchTree).toHaveBeenCalledWith(90, 10, expect.anything());
+    });
+
+    it('fetches for each page', async () => {
+      const { controller } = createController(10);
+
+      const mockFetchTree = vi
+          .spyOn(controller, 'fetchTree')
+          .mockResolvedValue(createGetTreeResponse(10, 100));
+
+      await controller.connect(jwtProvider);
+      mockFetchTree.mockClear();
+
+      await controller.fetchRange(0, 100);
+
+      // skips first page because its already been fetched
+      expect(mockFetchTree).toHaveBeenCalledTimes(9);
+    });
+  });
 });
