@@ -14,7 +14,7 @@ import {
 } from '@stencil/core';
 import { ElementPool } from '@vertexvis/html-templates';
 import { Node } from '@vertexvis/scene-tree-protos/scenetree/protos/domain_pb';
-import { SceneTreeAPIClient } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service';
+import { SceneTreeAPIClient } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_grpc_web_pb';
 import { Disposable } from '@vertexvis/utils';
 
 import {
@@ -32,7 +32,6 @@ import {
 } from './lib/controller';
 import { getSceneTreeContainsElement } from './lib/dom';
 import { SceneTreeErrorCode, SceneTreeErrorDetails } from './lib/errors';
-import { webSocketSubscriptionTransportFactory } from './lib/grpc';
 import { isLoadedRow, Row } from './lib/row';
 import {
   deselectItem,
@@ -708,14 +707,7 @@ export class SceneTree {
   protected componentWillLoad(): void {
     if (this.controller == null) {
       const { sceneTreeHost } = this.getConfig().network;
-      const client = new SceneTreeAPIClient(
-        sceneTreeHost,
-        this.getConfig().flags.grpcUseStreamingWebSocketTransport
-          ? {
-              transport: webSocketSubscriptionTransportFactory,
-            }
-          : undefined,
-      );
+      const client = new SceneTreeAPIClient(sceneTreeHost);
       this.controller = new SceneTreeController(client, 100);
       this.controller?.setMetadataKeys(this.metadataKeys);
     }

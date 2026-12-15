@@ -1,10 +1,7 @@
 import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service',
-);
 vi.mock('@vertexvis/stream-api');
 
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import { StreamApi } from '@vertexvis/stream-api';
 import { UUID } from '@vertexvis/utils';
 
@@ -30,7 +27,7 @@ describe(ModelViewController, () => {
       const { controller, client } = makeModelViewController(jwt, deviceId);
       const expected = makeListItemModelViewsResponse();
 
-      (client.listItemModelViews as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'listItemModelViews').mockImplementationOnce(
         mockGrpcUnaryResult(expected),
       );
 

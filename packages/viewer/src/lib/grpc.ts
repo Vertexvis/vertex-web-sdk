@@ -1,4 +1,4 @@
-import { grpc } from '@improbable-eng/grpc-web';
+import * as grpcWeb from 'grpc-web';
 
 export type GrpcCaller<R, E> = (
   handler: GrpcHandler<R, E>,
@@ -41,14 +41,14 @@ export async function* requestPaged<R, E = unknown>(
 export async function createMetadata(
   jwtProvider: JwtProvider,
   deviceId?: string,
-): Promise<grpc.Metadata> {
+): Promise<grpcWeb.Metadata> {
   const jwt = await jwtProvider();
-  const meta = new grpc.Metadata({
+  const meta = {
     'jwt-context': JSON.stringify({
       jwt,
       metadata: { 'x-device-id': deviceId || '' },
     }),
-  });
+  };
 
   return meta;
 }

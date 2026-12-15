@@ -381,17 +381,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@improbable-eng/grpc-web@npm:^0.15.0":
-  version: 0.15.0
-  resolution: "@improbable-eng/grpc-web@npm:0.15.0"
-  dependencies:
-    browser-headers: "npm:^0.4.1"
-  peerDependencies:
-    google-protobuf: ^3.14.0
-  checksum: 10c0/98949a73bf98a54e5df02a3a13e3dadad83a610a35ed57600e566a842777e02bec71de413e42a7728267a38c5ccf30af67fe516486e68546c2701e95d2446f5c
-  languageName: node
-  linkType: hard
-
 "@inquirer/ansi@npm:^2.0.10, @inquirer/ansi@npm:^2.1.1":
   version: 2.1.1
   resolution: "@inquirer/ansi@npm:2.1.1"
@@ -2644,23 +2633,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@vertexvis/scene-tree-protos@npm:^0.1.35":
-  version: 0.1.35
-  resolution: "@vertexvis/scene-tree-protos@npm:0.1.35"
+"@vertexvis/scene-tree-protos@npm:^0.1.36":
+  version: 0.1.36
+  resolution: "@vertexvis/scene-tree-protos@npm:0.1.36"
   peerDependencies:
-    "@improbable-eng/grpc-web": ">=0.14.0"
-    google-protobuf: ">=3.15.7"
-  checksum: 10c0/ef911c03457562aaf5cc316c6d24d7a9490a938ff25aace13c6b8b7e0f97ec070b7dc41d49a6773f94e23c24f49a4c0872d22354a22fdb7d59929183ede91b07
+    google-protobuf: ">=4.0.3"
+    grpc-web: ^2.1.1
+  checksum: 10c0/ce412eda2ece9577e2e03c8107fb1d851f260a7870589a292a48497fe2b3abb9cd13cdb658890f205455646624ea3220229a8a4bc6340b64fd0302f52651253f
   languageName: node
   linkType: hard
 
-"@vertexvis/scene-view-protos@npm:^0.8.6":
-  version: 0.8.6
-  resolution: "@vertexvis/scene-view-protos@npm:0.8.6"
+"@vertexvis/scene-view-protos@npm:^0.8.7":
+  version: 0.8.7
+  resolution: "@vertexvis/scene-view-protos@npm:0.8.7"
   peerDependencies:
-    "@improbable-eng/grpc-web": ">=0.14.0"
-    google-protobuf: ">=3.15.7"
-  checksum: 10c0/5e6d84c1d5f5b5eed49f6e6d6c835c7666ac7cff75325eaad2ee58bf2f48a8a2cc9e2c19d685e9cea7664c5a1db9e0d656b7d7d7d298f85b5e72a521937ebce0
+    google-protobuf: ">=4.0.3"
+    grpc-web: ^2.1.1
+  checksum: 10c0/8d14b7dcb0293cecdddb1fee16806b92e1faadfa2ac37e50afd517b5d07094d92dce921b580e9bd1b55a11ff0528247a50d257c8d04cfd3021f737d4584803a5
   languageName: node
   linkType: hard
 
@@ -2755,7 +2744,6 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@vertexvis/viewer@workspace:packages/viewer"
   dependencies:
-    "@improbable-eng/grpc-web": "npm:^0.15.0"
     "@rollup/plugin-commonjs": "npm:^29.0.3"
     "@rollup/plugin-node-resolve": "npm:^16.0.3"
     "@rollup/plugin-terser": "npm:^1.0.2"
@@ -2771,8 +2759,8 @@ __metadata:
     "@vertexvis/frame-streaming-protos": "npm:^0.18.13"
     "@vertexvis/geometry": "npm:1.1.3"
     "@vertexvis/html-templates": "npm:1.1.3"
-    "@vertexvis/scene-tree-protos": "npm:^0.1.35"
-    "@vertexvis/scene-view-protos": "npm:^0.8.6"
+    "@vertexvis/scene-tree-protos": "npm:^0.1.36"
+    "@vertexvis/scene-view-protos": "npm:^0.8.7"
     "@vertexvis/stream-api": "npm:1.1.3"
     "@vertexvis/typescript-config-vertexvis": "npm:1.3.2"
     "@vertexvis/utils": "npm:1.1.3"
@@ -2785,6 +2773,7 @@ __metadata:
     fast-deep-equal: "npm:^3.1.3"
     fast-png: "npm:^8.0.0"
     google-protobuf: "npm:4.0.3"
+    grpc-web: "npm:^2.1.1"
     happy-dom: "npm:21.0.4"
     jsonwebtoken: "npm:^9.0.3"
     jwt-decode: "npm:^4.0.0"
@@ -3212,13 +3201,6 @@ __metadata:
   dependencies:
     balanced-match: "npm:^4.0.2"
   checksum: 10c0/1384303638781c6a5eb3c8a7201a05e9539505792a48ec89c946b88870b7eb758c4ce26e7b5c6ae258df8b3fad5832e2ff541630931b980c3a0d9bb742962be4
-  languageName: node
-  linkType: hard
-
-"browser-headers@npm:^0.4.1":
-  version: 0.4.1
-  resolution: "browser-headers@npm:0.4.1"
-  checksum: 10c0/3b08864bb955b295ab3dd6ab775c7798096c2e85486571803b4070ec484de83ccceebe531a8b00d5daf4463fada5e7ca18cd1a71cc1ee0dfdbab705332318cef
   languageName: node
   linkType: hard
 
@@ -4462,6 +4444,13 @@ __metadata:
   version: 4.2.11
   resolution: "graceful-fs@npm:4.2.11"
   checksum: 10c0/386d011a553e02bc594ac2ca0bd6d9e4c22d7fa8cfbfc448a6d148c59ea881b092db9dbe3547ae4b88e55f1b01f7c4a2ecc53b310c042793e63aa44cf6c257f2
+  languageName: node
+  linkType: hard
+
+"grpc-web@npm:^2.1.1":
+  version: 2.1.1
+  resolution: "grpc-web@npm:2.1.1"
+  checksum: 10c0/972548074f778eb78ecc5ec4b3cb30182e7c68dd7648c51e11a8a91ed9faa8e544b1377d95876e0d5bcdd5b6df78131cd808823c1d55cfa31f508f0d5ebc5147
   languageName: node
   linkType: hard
 

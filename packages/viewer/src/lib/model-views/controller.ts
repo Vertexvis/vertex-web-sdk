@@ -1,9 +1,9 @@
 import { Pager } from '@vertexvis/scene-view-protos/core/protos/paging_pb';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import {
   ListItemModelViewsRequest,
   ListItemModelViewsResponse,
 } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
 import { StreamApi } from '@vertexvis/stream-api';
 import { UUID } from '@vertexvis/utils';
 import { BoolValue } from 'google-protobuf/google/protobuf/wrappers_pb';

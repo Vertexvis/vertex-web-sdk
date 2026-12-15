@@ -1,5 +1,5 @@
 import { BoundingBox, Matrix4 } from '@vertexvis/geometry';
-import { PropertyCategoryMap } from '@vertexvis/scene-view-protos/sceneview/protos/domain_pb';
+import { PropertyCategory } from '@vertexvis/scene-view-protos/sceneview/protos/domain_pb';
 import { UUID } from '@vertexvis/utils';
 import { Timestamp } from 'google-protobuf/google/protobuf/timestamp_pb';
 
@@ -8,7 +8,7 @@ import { PagingLinks } from '../types';
 
 export interface DomainPropertyKey {
   name: string;
-  category: PropertyCategoryMap[keyof PropertyCategoryMap];
+  category: PropertyCategory;
 }
 
 export interface TimestampDomainPropertyValue {

@@ -1,8 +1,5 @@
 import type { Mock } from '#test/mock-types';
 vi.mock('@vertexvis/stream-api');
-vi.mock(
-  '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service',
-);
 vi.mock('./lib/dom');
 vi.mock('./lib/window');
 vi.mock('../../lib/stencil', () => ({
@@ -18,15 +15,15 @@ import './scene-tree-table-layout';
 
 import { render } from '@stencil/vitest';
 import { Node } from '@vertexvis/scene-tree-protos/scenetree/protos/domain_pb';
+import { SceneTreeAPIClient } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_grpc_web_pb';
 import { GetTreeResponse } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
-import { SceneTreeAPIClient } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service';
 
 import { readDOM } from '../../lib/stencil';
 import {
+  ClientReadableStreamMock,
   createGetTreeResponse,
   mockGrpcUnaryResult,
   random,
-  ResponseStreamMock,
 } from '../../testing';
 import { triggerResizeObserver } from '../../testing/resizeObserver';
 import { SceneTreeController } from '../scene-tree/lib/controller';
@@ -732,7 +729,7 @@ interface MockGetTreeOptions {
 
 function mockSceneTreeClient(): SceneTreeAPIClient {
   const client = new SceneTreeAPIClient('https://example.com');
-  (client.subscribe as Mock).mockReturnValue(new ResponseStreamMock());
+  vi.spyOn(client, 'subscribe').mockReturnValue(new ClientReadableStreamMock());
   return client;
 }
 
@@ -743,7 +740,7 @@ function mockGetTree({
   transform,
 }: MockGetTreeOptions): GetTreeResponse {
   const res = createGetTreeResponse(itemCount, totalCount, transform);
-  (client.getTree as Mock).mockImplementation(mockGrpcUnaryResult(res));
+  vi.spyOn(client, 'getTree').mockImplementation(mockGrpcUnaryResult(res));
   return res;
 }
 

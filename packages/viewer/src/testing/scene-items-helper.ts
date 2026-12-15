@@ -1,6 +1,6 @@
 import { Cursor } from '@vertexvis/scene-view-protos/core/protos/paging_pb';
 import {
-  PropertyCategoryMap,
+  PropertyCategory,
   PropertyEntry,
   PropertyKey,
   PropertyValue,
@@ -77,9 +77,7 @@ export class PropertyKeyBuilder {
     return this;
   }
 
-  public withCategory(
-    value: PropertyCategoryMap[keyof PropertyCategoryMap],
-  ): PropertyKeyBuilder {
+  public withCategory(value: PropertyCategory): PropertyKeyBuilder {
     this.key.setCategory(value);
     return this;
   }

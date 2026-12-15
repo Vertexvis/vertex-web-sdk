@@ -11,15 +11,12 @@ import {
   GetTreeResponse,
   SubscribeResponse,
 } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
-import type {
-  ResponseStream,
-  Status,
-} from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service';
 import { EventDispatcher } from '@vertexvis/utils';
+import type { ClientReadableStream, Status } from 'grpc-web';
 
 import { random } from './random';
 
-export class ResponseStreamMock<T> implements ResponseStream<T> {
+export class ClientReadableStreamMock<T> implements ClientReadableStream<T> {
   private onData = new EventDispatcher<T>();
   private onStatus = new EventDispatcher<Status>();
   private onEnd = new EventDispatcher<Status | undefined>();
@@ -28,7 +25,7 @@ export class ResponseStreamMock<T> implements ResponseStream<T> {
     // no op
   }
 
-  public on(type: string, handler: any): ResponseStream<T> {
+  public on(type: string, handler: any): ClientReadableStream<T> {
     if (type === 'data') {
       this.onData.on(handler);
     } else if (type === 'end') {
@@ -49,6 +46,10 @@ export class ResponseStreamMock<T> implements ResponseStream<T> {
 
   public invokeOnStatus(status: Status): void {
     this.onStatus.emit(status);
+  }
+
+  public removeListener(): void {
+    return;
   }
 }
 

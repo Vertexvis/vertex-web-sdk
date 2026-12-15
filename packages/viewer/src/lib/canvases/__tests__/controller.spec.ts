@@ -1,9 +1,4 @@
-import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service',
-);
-
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
 import { Color, UUID } from '@vertexvis/utils';
 
 import { mockGrpcUnaryResult, random } from '../../../testing';
@@ -35,7 +30,7 @@ describe(CanvasController, () => {
       const { controller, client } = makeCanvasController(jwt, deviceId);
       const expected = makeGetCanvasResponse();
 
-      (client.getCanvas as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'getCanvas').mockImplementationOnce(
         mockGrpcUnaryResult(expected),
       );
 
@@ -73,7 +68,7 @@ describe(CanvasController, () => {
         makeCanvas(undefined, [line, oval, freeform, pin, callout]),
       );
 
-      (client.getCanvas as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'getCanvas').mockImplementationOnce(
         mockGrpcUnaryResult(expected),
       );
 

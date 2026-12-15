@@ -1,11 +1,7 @@
-import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service',
-);
-
 import { Vector3 } from '@vertexvis/geometry';
 import { ModelEntity } from '@vertexvis/scene-view-protos/core/protos/model_entity_pb';
-import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb_service';
+import { SceneViewAPIClient } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_grpc_web_pb';
+import { UpdateModelEntitiesResponse } from '@vertexvis/scene-view-protos/sceneview/protos/scene_view_api_pb';
 
 import {
   makeMeasureResponse,
@@ -33,6 +29,10 @@ describe('MeasurementController', () => {
   );
 
   const client = new SceneViewAPIClient(random.url());
+  vi.spyOn(client, 'updateModelEntities').mockImplementation(
+    mockGrpcUnaryResult(new UpdateModelEntitiesResponse()),
+  );
+
   const jwtProvider = (): string => random.string();
   const deviceId = random.string();
   const controller = new MeasurementController(
@@ -50,9 +50,12 @@ describe('MeasurementController', () => {
 
   describe(MeasurementController.prototype.addEntity, () => {
     it('returns measurement results if entity unregistered', async () => {
-      (client.measure as Mock).mockImplementation(
+      vi.spyOn(client, 'measure').mockImplementation(
         mockGrpcUnaryResult(makeMeasureResponse(makeMinimumDistanceResult())),
       );
+      vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+        return;
+      });
 
       await controller.addEntity(entity1);
       const outcome = await controller.addEntity(entity2);
@@ -63,9 +66,12 @@ describe('MeasurementController', () => {
     });
 
     it('returns cached results', async () => {
-      (client.measure as Mock).mockImplementation(
+      vi.spyOn(client, 'measure').mockImplementation(
         mockGrpcUnaryResult(makeMeasureResponse(makeMinimumDistanceResult())),
       );
+      vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+        return;
+      });
 
       controller.addEntity(entity1);
       await controller.addEntity(entity2);
@@ -80,9 +86,12 @@ describe('MeasurementController', () => {
 
   describe(MeasurementController.prototype.clearEntities, () => {
     it('clears entities and results', async () => {
-      (client.measure as Mock).mockImplementation(
+      vi.spyOn(client, 'measure').mockImplementation(
         mockGrpcUnaryResult(makeMeasureResponse(makeMinimumDistanceResult())),
       );
+      vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+        return;
+      });
 
       controller.addEntity(entity1);
       await controller.addEntity(entity2);
@@ -95,14 +104,17 @@ describe('MeasurementController', () => {
 
   describe(MeasurementController.prototype.removeEntity, () => {
     it('returns measurement results if entity registered', async () => {
-      (client.measure as Mock).mockImplementation(
+      vi.spyOn(client, 'measure').mockImplementation(
         mockGrpcUnaryResult(makeMeasureResponse(makeMinimumDistanceResult())),
       );
+      vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+        return;
+      });
 
       await controller.addEntity(entity1);
       await controller.addEntity(entity2);
 
-      (client.measure as Mock).mockImplementation(
+      vi.spyOn(client, 'measure').mockImplementation(
         mockGrpcUnaryResult(makeMeasureResponse()),
       );
 
@@ -113,9 +125,12 @@ describe('MeasurementController', () => {
 
   describe(MeasurementController.prototype.setEntities, () => {
     it('replaces entities and returns measurement results', async () => {
-      (client.measure as Mock).mockImplementation(
+      vi.spyOn(client, 'measure').mockImplementation(
         mockGrpcUnaryResult(makeMeasureResponse(makeMinimumDistanceResult())),
       );
+      vi.spyOn(controller, 'highlightEntities').mockImplementation(async () => {
+        return;
+      });
 
       await controller.addEntity(entity1);
       const results = await controller.setEntities(new Set([entity2, entity3]));

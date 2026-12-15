@@ -1,7 +1,4 @@
 import type { Mock } from '#test/mock-types';
-vi.mock(
-  '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service',
-);
 vi.mock('./lib/dom');
 vi.mock('../scene-tree-table-layout/lib/dom');
 vi.mock('./lib/viewer-ops');
@@ -28,27 +25,25 @@ import '../viewer-spinner/viewer-spinner';
 import '../viewer/viewer';
 import './scene-tree';
 
-import { grpc } from '@improbable-eng/grpc-web';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { h } from '@stencil/core';
-import { render } from '@stencil/vitest';
 import {
   ColumnKey,
   Node,
 } from '@vertexvis/scene-tree-protos/scenetree/protos/domain_pb';
+import { SceneTreeAPIClient } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_grpc_web_pb';
 import {
   CollapseNodeResponse,
   ExpandNodeResponse,
   GetAvailableColumnsResponse,
   GetNodeAncestorsResponse,
+  GetTreeRequest,
   GetTreeResponse,
   LocateItemResponse,
+  SubscribeResponse,
 } from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb';
-import {
-  SceneTreeAPIClient,
-  ServiceError,
-} from '@vertexvis/scene-tree-protos/scenetree/protos/scene_tree_api_pb_service';
 import { UInt64Value } from 'google-protobuf/google/protobuf/wrappers_pb';
+import { ClientReadableStream, Metadata, RpcError, StatusCode } from 'grpc-web';
 import { sign } from 'jsonwebtoken';
 
 import {
@@ -56,11 +51,10 @@ import {
   renderSpecPage,
 } from '#test/render-spec-page';
 
-import { Config } from '../../lib/config';
 import { loadImageBytes } from '../../lib/rendering/imageLoaders';
 import { ViewerStream } from '../../lib/stream/stream';
-import { defaultFlags } from '../../lib/types/flags';
 import {
+  ClientReadableStreamMock,
   createFilterTreeResponse,
   createGetTreeResponse,
   createListChange,
@@ -68,7 +62,6 @@ import {
   mockGrpcUnaryError,
   mockGrpcUnaryResult,
   random,
-  ResponseStreamMock,
 } from '../../testing';
 import {
   key1,
@@ -80,16 +73,15 @@ import { scrollToTop } from '../scene-tree-table-layout/lib/dom';
 import { SceneTreeTableLayout } from '../scene-tree-table-layout/scene-tree-table-layout';
 import { getElementBoundingClientRect } from '../viewer/utils';
 import { Viewer } from '../viewer/viewer';
-import { SceneTreeController } from './lib/controller';
+import { SceneTreeController } from './lib';
+import { Row } from './lib';
 import {
   getSceneTreeContainsElement,
   getSceneTreeOffsetTop,
   getSceneTreeViewportHeight,
 } from './lib/dom';
 import { SceneTreeErrorCode } from './lib/errors';
-import { webSocketSubscriptionTransportFactory } from './lib/grpc';
 import { decodeSceneTreeJwt } from './lib/jwt';
-import { Row } from './lib/row';
 import {
   deselectItem,
   hideItem,
@@ -232,7 +224,7 @@ describe('<vertex-scene-tree>', () => {
 
     it('emits error if tree is not enabled', async () => {
       const client = mockSceneTreeClient();
-      mockGetTreeError(client, grpc.Code.FailedPrecondition);
+      mockGetTreeError(client, StatusCode.FAILED_PRECONDITION);
       let resolveError!: () => void;
       const error = new Promise<void>((resolve) => {
         resolveError = resolve;
@@ -264,7 +256,7 @@ describe('<vertex-scene-tree>', () => {
 
     it('renders message if load failed', async () => {
       const client = mockSceneTreeClient();
-      mockGetTreeError(client, grpc.Code.FailedPrecondition);
+      mockGetTreeError(client, StatusCode.FAILED_PRECONDITION);
 
       const { stream, ws } = makeViewerStream();
       const controller = new SceneTreeController(client, 100);
@@ -305,7 +297,7 @@ describe('<vertex-scene-tree>', () => {
     });
 
     it('renders no results found with no filter results', async () => {
-      const subscription = new ResponseStreamMock();
+      const subscription = new ClientReadableStreamMock<SubscribeResponse>();
       const client = mockSceneTreeClient(subscription);
       mockGetTree({ client });
       mockFilterTree(client, 0);
@@ -343,7 +335,7 @@ describe('<vertex-scene-tree>', () => {
     });
 
     it('shows a partial results found when the scene', async () => {
-      const subscription = new ResponseStreamMock();
+      const subscription = new ClientReadableStreamMock<SubscribeResponse>();
       const client = mockSceneTreeClient(subscription);
       mockGetTree({ client });
       mockFilterTree(client, 0, true);
@@ -383,7 +375,7 @@ describe('<vertex-scene-tree>', () => {
     });
 
     it('refreshes the filter when the action label is clicked', async () => {
-      const subscription = new ResponseStreamMock();
+      const subscription = new ClientReadableStreamMock<SubscribeResponse>();
       const client = mockSceneTreeClient(subscription);
       mockGetTree({ client });
       mockFilterTree(client, 0, true);
@@ -433,7 +425,7 @@ describe('<vertex-scene-tree>', () => {
     });
 
     it('clears the loading spinner on initial load if it has already appeared', async () => {
-      const subscription = new ResponseStreamMock();
+      const subscription = new ClientReadableStreamMock<SubscribeResponse>();
       const client = mockSceneTreeClient(subscription);
       mockGetTree({ client, itemCount: 0, totalCount: 0 });
 
@@ -486,7 +478,7 @@ describe('<vertex-scene-tree>', () => {
       });
       async function test(): Promise<void> {
         const client = mockSceneTreeClient();
-        mockGetTreeError(client, grpc.Code.Aborted);
+        mockGetTreeError(client, StatusCode.ABORTED);
 
         const { stream, ws } = makeViewerStream();
         const controller = new SceneTreeController(client, 100);
@@ -564,40 +556,6 @@ describe('<vertex-scene-tree>', () => {
       treeParent?.appendChild(tree);
 
       expect(connectToViewerSpy).toHaveBeenCalled();
-    });
-
-    it('initializes the default controller with a custom transport for subscriptions by default', async () => {
-      await render(<vertex-scene-tree></vertex-scene-tree>, {
-        waitForReady: false,
-      });
-
-      expect(SceneTreeAPIClient).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          transport: webSocketSubscriptionTransportFactory,
-        }),
-      );
-    });
-
-    it('initializes the default controller with a default transport if the flag is disabled', async () => {
-      await render(
-        <vertex-scene-tree
-          config={
-            {
-              flags: {
-                ...defaultFlags,
-                grpcUseStreamingWebSocketTransport: false,
-              },
-            } as unknown as Config
-          }
-        ></vertex-scene-tree>,
-        { waitForReady: false },
-      );
-
-      expect(SceneTreeAPIClient).toHaveBeenCalledWith(
-        expect.any(String),
-        undefined,
-      );
     });
   });
 
@@ -801,7 +759,7 @@ describe('<vertex-scene-tree>', () => {
       const res = new LocateItemResponse();
       res.setLocatedIndex(index);
 
-      (client.locateItem as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'locateItem').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -926,7 +884,7 @@ describe('<vertex-scene-tree>', () => {
       const controller = new SceneTreeController(client, 100);
       mockGetTree({ client, transform: (node) => node.setExpanded(false) });
 
-      (client.expandNode as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'expandNode').mockImplementationOnce(
         mockGrpcUnaryResult(new ExpandNodeResponse()),
       );
 
@@ -939,6 +897,7 @@ describe('<vertex-scene-tree>', () => {
       const client = mockSceneTreeClient();
       const controller = new SceneTreeController(client, 100);
       mockGetTree({ client, transform: (node) => node.setExpanded(true) });
+      vi.spyOn(client, 'expandNode');
 
       const { tree } = await newConnectedSceneTreeSpec({ controller, token });
       await tree.expandItem(0);
@@ -952,7 +911,7 @@ describe('<vertex-scene-tree>', () => {
       const controller = new SceneTreeController(client, 100);
 
       mockGetTree({ client, transform: (node) => node.setExpanded(true) });
-      (client.collapseNode as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'collapseNode').mockImplementationOnce(
         mockGrpcUnaryResult(new CollapseNodeResponse()),
       );
 
@@ -965,6 +924,7 @@ describe('<vertex-scene-tree>', () => {
       const client = mockSceneTreeClient();
       const controller = new SceneTreeController(client, 100);
       mockGetTree({ client, transform: (node) => node.setExpanded(false) });
+      vi.spyOn(client, 'collapseNode');
 
       const { tree } = await newConnectedSceneTreeSpec({ controller, token });
       await tree.collapseItem(0);
@@ -978,7 +938,7 @@ describe('<vertex-scene-tree>', () => {
       const controller = new SceneTreeController(client, 100);
 
       mockGetTree({ client, transform: (node) => node.setExpanded(true) });
-      (client.collapseNode as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'collapseNode').mockImplementationOnce(
         mockGrpcUnaryResult(new CollapseNodeResponse()),
       );
 
@@ -992,7 +952,7 @@ describe('<vertex-scene-tree>', () => {
       const controller = new SceneTreeController(client, 100);
 
       mockGetTree({ client, transform: (node) => node.setExpanded(false) });
-      (client.expandNode as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'expandNode').mockImplementationOnce(
         mockGrpcUnaryResult(new ExpandNodeResponse()),
       );
 
@@ -1132,7 +1092,7 @@ describe('<vertex-scene-tree>', () => {
       mockGetTree({ client, transform: (node) => node.setSelected(false) });
 
       const res = new GetNodeAncestorsResponse();
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1149,7 +1109,7 @@ describe('<vertex-scene-tree>', () => {
       mockGetTree({ client, transform: (node) => node.setSelected(true) });
 
       const res = new GetNodeAncestorsResponse();
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1166,7 +1126,7 @@ describe('<vertex-scene-tree>', () => {
       mockGetTree({ client, transform: (node) => node.setSelected(false) });
 
       const res = new GetNodeAncestorsResponse();
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1198,7 +1158,7 @@ describe('<vertex-scene-tree>', () => {
 
       const res = new GetNodeAncestorsResponse();
       res.setItemsList(ancestry);
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1232,7 +1192,7 @@ describe('<vertex-scene-tree>', () => {
 
       const res = new GetNodeAncestorsResponse();
       res.setItemsList(ancestry);
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1276,7 +1236,7 @@ describe('<vertex-scene-tree>', () => {
 
       const res = new GetNodeAncestorsResponse();
       res.setItemsList(ancestry);
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1311,7 +1271,7 @@ describe('<vertex-scene-tree>', () => {
 
       const res = new GetNodeAncestorsResponse();
       res.setItemsList(ancestry);
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1335,7 +1295,7 @@ describe('<vertex-scene-tree>', () => {
       const locateItemResponse = new LocateItemResponse();
       locateItemResponse.setLocatedIndex(index);
 
-      (client.locateItem as Mock).mockImplementation(
+      vi.spyOn(client, 'locateItem').mockImplementation(
         mockGrpcUnaryResult(locateItemResponse),
       );
       const controller = new SceneTreeController(client, 100);
@@ -1354,7 +1314,7 @@ describe('<vertex-scene-tree>', () => {
 
       const res = new GetNodeAncestorsResponse();
       res.setItemsList(ancestry);
-      (client.getNodeAncestors as Mock).mockImplementation(
+      vi.spyOn(client, 'getNodeAncestors').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1477,7 +1437,7 @@ describe('<vertex-scene-tree>', () => {
       const res = new LocateItemResponse();
       res.setLocatedIndex(index);
 
-      (client.locateItem as Mock).mockImplementationOnce(
+      vi.spyOn(client, 'locateItem').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1503,7 +1463,7 @@ describe('<vertex-scene-tree>', () => {
       const controller = new SceneTreeController(client, 100);
 
       mockGetTree({ client });
-      (client.getAvailableColumns as Mock).mockImplementation(
+      vi.spyOn(client, 'getAvailableColumns').mockImplementation(
         mockGrpcUnaryResult(res),
       );
 
@@ -1774,10 +1734,10 @@ interface MockGetTreeOptions {
 }
 
 function mockSceneTreeClient(
-  subscriptionMock = new ResponseStreamMock(),
+  subscriptionMock = new ClientReadableStreamMock<SubscribeResponse>(),
 ): SceneTreeAPIClient {
   const client = new SceneTreeAPIClient('https://example.com');
-  (client.subscribe as Mock).mockReturnValue(subscriptionMock);
+  vi.spyOn(client, 'subscribe').mockReturnValue(subscriptionMock);
   return client;
 }
 
@@ -1788,17 +1748,24 @@ function mockGetTree({
   transform,
 }: MockGetTreeOptions): GetTreeResponse {
   const res = createGetTreeResponse(itemCount, totalCount, transform);
-  (client.getTree as Mock).mockImplementation(mockGrpcUnaryResult(res));
+  vi.spyOn(client, 'getTree').mockImplementation(mockGrpcUnaryResult(res));
   return res;
 }
 
-function mockGetTreeError(client: SceneTreeAPIClient, code: grpc.Code): void {
-  const error: ServiceError = {
+function mockGetTreeError(client: SceneTreeAPIClient, code: StatusCode): void {
+  const error: RpcError = {
+    name: 'Scene Tree Error',
     code,
     message: 'Scene tree test error',
-    metadata: new grpc.Metadata({}),
+    metadata: {},
   };
-  (client.getTree as Mock).mockImplementationOnce(mockGrpcUnaryError(error));
+  vi.spyOn(client, 'getTree').mockImplementation(
+    mockGrpcUnaryError(error) as unknown as (
+      request: GetTreeRequest,
+      metadata: Metadata | undefined,
+      callback: (err: RpcError, response: GetTreeResponse) => void,
+    ) => ClientReadableStream<GetTreeResponse>,
+  );
 }
 
 function mockFilterTree(
@@ -1807,7 +1774,7 @@ function mockFilterTree(
   partialResults = false,
 ): void {
   const res = createFilterTreeResponse(resultCount, partialResults);
-  (client.filter as Mock).mockImplementationOnce(mockGrpcUnaryResult(res));
+  vi.spyOn(client, 'filter').mockImplementation(mockGrpcUnaryResult(res));
 }
 
 function signJwt(viewId: string): string {
