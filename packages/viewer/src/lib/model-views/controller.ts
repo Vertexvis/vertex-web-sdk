@@ -32,7 +32,7 @@ export interface LoadModelViewOptions {
    * An empty array hides every annotation in the model view. When omitted,
    * every annotation in the model view is shown.
    *
-   * This option requires platform support. Platform versions without it
+   * This option requires platform support. Platform versions prior to v2027.03
    * ignore the option and show every annotation in the model view.
    */
   visibleAnnotationIds?: UUID.UUID[];

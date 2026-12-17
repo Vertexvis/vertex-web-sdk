@@ -186,7 +186,7 @@ IDs that do not belong to the model view are ignored.
 Passing an empty array hides every annotation in the model view. Omitting the option shows every
 annotation.
 
-**Note:** This option requires platform support. Platform versions without this support ignore the
+**Note:** This option requires platform support. Platform versions prior to v2027.03 ignore the
 option and show every annotation in the model view.
 
 **Example:** Loading a model view and showing only specific annotations.
