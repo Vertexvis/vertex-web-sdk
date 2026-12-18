@@ -496,25 +496,57 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   var tx = tangent(l, r, P, limit, steep);
   var ty = tangent(u, b, P, limit, steep);
   let nMul = normalKernelStep(pitch);
+  let nStp = stp * nMul;
+  let nPitch = f * f32(nStp);
+  let nLimit = 4.0 * nPitch + 3.0 * depthQuantum();
+  let nSteep = 12.0 * nPitch + 3.0 * depthQuantum();
   if (nMul > 1) {
-    let nStp = stp * nMul;
-    let nPitch = f * f32(nStp);
-    let nLimit = 4.0 * nPitch + 3.0 * depthQuantum();
-    let nSteep = 12.0 * nPitch + 3.0 * depthQuantum();
     let txW = tangent(neighbour(p + vec2i(-nStp, 0), P), neighbour(p + vec2i(nStp, 0), P), P, nLimit, nSteep);
     let tyW = tangent(neighbour(p + vec2i(0, -nStp), P), neighbour(p + vec2i(0, nStp), P), P, nLimit, nSteep);
     if (txW.ok) { tx = txW; }
     if (tyW.ok) { ty = tyW; }
   }
-  var n = -viewRay;
-  var normalOk = false;
+  // 3x3 discontinuity-aware normal estimation: combine cardinal and diagonal
+  // tangent pairs (filtered by surface continuity) to suppress depth noise and
+  // preserve normals along diagonal edges and thin parts.
+  let dLimit = 1.4142 * nLimit;
+  let dSteep = 1.4142 * nSteep;
+  let td1 = tangent(
+    neighbour(p + vec2i(-nStp, -nStp), P),
+    neighbour(p + vec2i(nStp, nStp), P),
+    P,
+    dLimit,
+    dSteep,
+  );
+  let td2 = tangent(
+    neighbour(p + vec2i(nStp, -nStp), P),
+    neighbour(p + vec2i(-nStp, nStp), P),
+    P,
+    dLimit,
+    dSteep,
+  );
+  var nSum = vec3f(0.0);
   if (tx.ok && ty.ok) {
     let c = cross(tx.t, ty.t);
     if (dot(c, c) > 0.0) {
-      n = normalize(c);
-      if (dot(n, viewRay) > 0.0) { n = -n; }
-      normalOk = true;
+      var nc = normalize(c);
+      if (dot(nc, viewRay) > 0.0) { nc = -nc; }
+      nSum += nc;
     }
+  }
+  if (td1.ok && td2.ok) {
+    let cd = cross(td1.t, td2.t);
+    if (dot(cd, cd) > 0.0) {
+      var nd = normalize(cd);
+      if (dot(nd, viewRay) > 0.0) { nd = -nd; }
+      nSum += nd * 0.7;
+    }
+  }
+  var n = -viewRay;
+  var normalOk = false;
+  if (dot(nSum, nSum) > 1e-6) {
+    n = normalize(nSum);
+    normalOk = true;
   }
   let facing = max(-dot(n, viewRay), 0.0);
   // Antialiasing and JPEG ringing blend the colour of samples within a couple
