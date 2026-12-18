@@ -790,17 +790,21 @@ const RANKS: u32 = 66u;
 // region does not show as a hole, so the planner would not capture it again.
 // What the user sees stays too, as the planner treats regions it has
 // captured for this view as done, unless it is finer than the view shows and
-// nothing else is left. Covered surfels go first, then the rest, hidden or
-// off screen, by how long ago a capture last confirmed them.
+// nothing else is left. Stale off-screen/hidden surfels go first by age;
+// covered backing surfels rank below old off-screen entries (and on-screen
+// covered backing below all off-screen entries) so fine layers keep backing.
 fn evictRank(s: u32, m: u32) -> u32 {
   if (params.keepCoarse != 0u && (m & COARSE) != 0u) { return 0u; }
   if (params.protectView != 0u && visible[s] == params.visibleTag) {
     let dist = distance(params.eye, decodePos(pos[s], params.box));
     return select(0u, 1u, unpack2x16float(rc[s]).x < 0.5 * 0.71 * params.pixelAngle * dist);
   }
-  if ((m & COVERED) != 0u) { return RANKS - 1u; }
   let age = (params.captureId - (m & 0xFFFFu)) & 0xFFFFu;
-  return 2u + min(age, RANKS - 4u);
+  if ((m & COVERED) != 0u) {
+    if (params.protectView != 0u && onScreen(s, m)) { return 2u; }
+    return 2u + min(age, 6u);
+  }
+  return 3u + min(age, RANKS - 4u);
 }
 
 // Inside the user's frustum and facing the eye as the display draws it.
@@ -959,13 +963,21 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
     radii.y = max(rcv.x * view.tune.x, minRadius);
   }
   let corner = CORNERS[vi];
-  var q = w + t1 * corner.x * radii.x + t2 * corner.y * radii.y;
+  let q = w + t1 * corner.x * radii.x + t2 * corner.y * radii.y;
+  var clip = view.viewProj * vec4f(q, 1.0);
   // A covered surfel is backing for the finer ones that replaced it. Its
   // disc is a tangent plane, which on a convex surface seen at a shallow
   // angle lies in front of that surface by a fraction of the disc's length,
-  // so it steps back by the whole length to stay behind them.
-  if ((m & COVERED) != 0u) { q -= v * 2.0 * rcv.x * stretchOf(m); }
-  out.pos = view.viewProj * vec4f(q, 1.0);
+  // so it steps back in clip-space depth only (preserving screen-space size)
+  // and clamps inside the WebGPU [0, 1) far plane.
+  if ((m & COVERED) != 0u && clip.w > 0.0 && clip.z < clip.w) {
+    let push = 2.0 * rcv.x * stretchOf(m);
+    let clipBack = view.viewProj * vec4f(q - v * push, 1.0);
+    let origZ = clip.z / clip.w;
+    let backZ = select(0.99999, clipBack.z / clipBack.w, clipBack.w > 0.0);
+    clip.z = max(origZ, min(backZ, 0.99999)) * clip.w;
+  }
+  out.pos = clip;
   out.uv = corner;
   out.colour = unpack4x8unorm(col[s]);
   out.normal = select(v, n, normalOk);

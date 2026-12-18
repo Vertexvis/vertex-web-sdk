@@ -179,7 +179,8 @@ export interface Tuning {
 }
 
 export const defaultTuning: Tuning = {
-  radiusScale: 1,
+  // 0.71 * 1.25 ≈ 0.89 × pitch splat overlap so adjacent discs close micro-gaps.
+  radiusScale: 1.25,
   billboard: false,
   cull: -0.35,
   minPixels: 1,
@@ -658,12 +659,13 @@ export class SurfelCloud {
   }
 
   /**
-   * Evicts surfels until `room` slots are free, if the cloud has fewer: covered
-   * surfels first, then those the user cannot see in `options.view` (off
-   * screen, facing away or behind nearer surfaces), least recently confirmed
-   * first, and last visible surfels finer than half a display pixel. With
-   * `options.keepCoarse` the surfels overviews inserted stay. Runs on the GPU
-   * ahead of whatever is submitted next, such as a capture's fusion.
+   * Evicts surfels until `room` slots are free, if the cloud has fewer: stale
+   * surfels the user cannot see in `options.view` (off screen, facing away or
+   * behind nearer surfaces) least recently confirmed first, then covered
+   * backing surfels (retaining on-screen backing longest), and last visible
+   * surfels finer than half a display pixel. With `options.keepCoarse` the
+   * surfels overviews inserted stay. Runs on the GPU ahead of whatever is
+   * submitted next, such as a capture's fusion.
    */
   public evict(room: number, options: EvictOptions = {}): void {
     const { view, width = 1, height = 1, keepCoarse = false } = options;
