@@ -3,7 +3,7 @@ import type {
   ReceivedOrthographicCamera,
 } from '@vertexvis/viewer';
 
-import { boundsKey, type Box3, sphereOf, v3, type Vec3 } from './math';
+import { type Box3, sphereOf, v3, type Vec3 } from './math';
 
 export type CaptureKind = 'view' | 'overview' | 'focus' | 'tilted';
 
@@ -45,7 +45,7 @@ export interface Capture {
   halfH: number;
   range: number;
   bounds: Box3;
-  contentKey: string;
+  sceneChanged: boolean;
   sentAt: number;
   receivedAt: number;
   colorBytes: number;
@@ -88,19 +88,12 @@ interface Pending {
   id: string;
   /** Set once the first frame arrives when waiting for the final one. */
   refinementId?: string;
+  /** Depth buffer owned by an earlier partial frame of this same sequence. */
+  depthBytes?: Uint8Array;
   request: CaptureRequest;
   sentAt: number;
   resolve: (result: Capture | CaptureFailure) => void;
   timer: number;
-}
-
-export function sceneContentKey(frame: ReceivedFrame): string {
-  return JSON.stringify({
-    bounds: boundsKey(frame.scene.boundingBox),
-    crossSection: frame.scene.crossSection,
-    summary: frame.scene.sceneViewSummary,
-    modelView: frame.scene.modelViewId,
-  });
 }
 
 /**
@@ -136,6 +129,12 @@ export class CaptureClient {
 
   public get busy(): boolean {
     return this.pending != null || this.reference != null;
+  }
+
+  /** Cancels any in-flight capture or reference request (e.g. before a lighting toggle). */
+  public cancel(): void {
+    this.pending?.resolve('superseded');
+    this.reference?.resolve('superseded');
   }
 
   public request(
@@ -177,17 +176,20 @@ export class CaptureClient {
       this.pending = pending;
       this.sent++;
       stream
-        .replaceCamera({
-          camera: {
-            orthographic: {
-              viewVector: v3.scale(dir, sphere.radius),
-              lookAt,
-              up: request.up,
-              fovHeight: request.fovHeight,
+        .replaceCamera(
+          {
+            camera: {
+              orthographic: {
+                viewVector: v3.scale(dir, sphere.radius),
+                lookAt,
+                up: request.up,
+                fovHeight: request.fovHeight,
+              },
             },
+            frameCorrelationId: { value: id },
           },
-          frameCorrelationId: { value: id },
-        })
+          false,
+        )
         .catch(() => undefined);
     });
   }
@@ -219,15 +221,23 @@ export class CaptureClient {
       this.reference = reference;
       const { position, lookAt, up } = camera;
       stream
-        .replaceCamera({
-          camera: {
-            perspective: { position, lookAt, up, fovY: { value: camera.fovY } },
-            position,
-            lookAt,
-            up,
+        .replaceCamera(
+          {
+            camera: {
+              perspective: {
+                position,
+                lookAt,
+                up,
+                fovY: { value: camera.fovY },
+              },
+              position,
+              lookAt,
+              up,
+            },
+            frameCorrelationId: { value: id },
           },
-          frameCorrelationId: { value: id },
-        })
+          false,
+        )
         .catch(() => undefined);
     });
   }
@@ -285,6 +295,9 @@ export class CaptureClient {
       if (frame.temporalRefinementCorrelationId !== '') {
         this.refinementIds.add(frame.temporalRefinementCorrelationId);
       }
+      if (ownsDepth) {
+        pending.depthBytes = depthBytes;
+      }
       if (this.waitForFinal && frame.partialFrame) {
         if (frame.temporalRefinementCorrelationId !== '') {
           pending.refinementId = frame.temporalRefinementCorrelationId;
@@ -293,9 +306,15 @@ export class CaptureClient {
         }
         return;
       }
+      // ViewerStream reuses Frame 1's depthBufferBytes reference on subsequent
+      // temporal refinement frames of the same sequence; accept that reference
+      // when an earlier partial frame of this capture owned fresh depth.
+      const hasDepth =
+        ownsDepth ||
+        (pending.depthBytes != null && depthBytes === pending.depthBytes);
       if (!frame.scene.camera.isOrthographic()) {
         pending.resolve('not-orthographic');
-      } else if (!ownsDepth) {
+      } else if (!hasDepth) {
         pending.resolve('no-depth');
       } else {
         this.pending = undefined;
@@ -424,7 +443,7 @@ export class CaptureClient {
       halfH: camera.top,
       range: camera.far - camera.near,
       bounds: frame.scene.boundingBox,
-      contentKey: sceneContentKey(frame),
+      sceneChanged: frame.scene.hasChanged,
       sentAt: pending.sentAt,
       receivedAt,
       colorBytes,

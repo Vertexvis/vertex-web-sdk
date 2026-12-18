@@ -3,12 +3,7 @@ import '@vertexvis/viewer/viewer.css';
 import type { ReceivedFrame } from '@vertexvis/viewer';
 import { defineCustomElements } from '@vertexvis/viewer/loader';
 
-import {
-  type Capture,
-  CaptureClient,
-  type ReferenceImage,
-  sceneContentKey,
-} from './captures';
+import { type Capture, CaptureClient, type ReferenceImage } from './captures';
 import { loadConfig } from './config';
 import { type Box3, sphereOf, v3, type Vec3 } from './math';
 import {
@@ -90,7 +85,6 @@ const state = {
   planner: new CapturePlanner(),
   controller: new UserCameraController(stage),
   bounds: undefined as Box3 | undefined,
-  contentKey: undefined as string | undefined,
   mode: ViewMode.Colour,
   lit: params.get('lit') === '1',
   rate: Number(params.get('rate') ?? 4),
@@ -369,13 +363,16 @@ async function planOnce(): Promise<void> {
   ingestCapture(result, fuseView);
 }
 
-function ingestCapture(capture: Capture, view: UserCamera): void {
+function ingestCapture(
+  capture: Capture,
+  view: UserCamera,
+  isInitial = false,
+): void {
   const { cloud } = state;
   if (cloud == null) return;
-  if (state.contentKey != null && capture.contentKey !== state.contentKey) {
+  if (!isInitial && capture.sceneChanged) {
     // The capture that reveals a change already shows the new content, so
     // it is fused into the emptied cloud rather than asked for again.
-    state.contentKey = capture.contentKey;
     state.bounds = capture.bounds;
     flush('scene content changed', capture);
   } else if (cloud.box != null && !boxContains(cloud.box, capture.bounds)) {
@@ -444,14 +441,8 @@ function ingestCapture(capture: Capture, view: UserCamera): void {
 }
 
 function handleUnsolicited(frame: ReceivedFrame): void {
-  const key = sceneContentKey(frame);
-  if (state.contentKey == null) {
-    state.contentKey = key;
-    return;
-  }
-  if (key !== state.contentKey && !state.controller.moving()) {
+  if (frame.scene.hasChanged && !state.controller.moving()) {
     // Drag means the scene is static, so only act on changes seen at rest.
-    state.contentKey = key;
     state.bounds = frame.scene.boundingBox;
     flush('unsolicited frame with new scene content');
   }
@@ -845,7 +836,6 @@ function begin(frame: ReceivedFrame): void {
   if (cloud == null) return;
   state.ready = true;
   state.bounds = frame.scene.boundingBox;
-  state.contentKey = sceneContentKey(frame);
   const camera = frame.scene.camera;
   const dir = v3.normalize(camera.direction);
   state.controller.worldUp = v3.normalize(camera.up);
@@ -868,7 +858,7 @@ function begin(frame: ReceivedFrame): void {
   const first = state.client?.adopt(frame, 'view');
   if (first != null && view != null) {
     first.then(
-      (capture) => ingestCapture(capture, view),
+      (capture) => ingestCapture(capture, view, true),
       () => undefined,
     );
   }
