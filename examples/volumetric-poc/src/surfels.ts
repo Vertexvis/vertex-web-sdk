@@ -215,8 +215,10 @@ export class SurfelCloud {
   private readonly freeList: GPUBuffer;
   private readonly drawList: GPUBuffer;
   private readonly ctrl: GPUBuffer;
-  /** [0..3]: drawIndirect for highWater; [4..6]: dispatchWorkgroupsIndirect. */
+  /** [0..3]: drawIndirect for highWater; [4..6]: dispatchWorkgroupsIndirect source. */
   private readonly indirect: GPUBuffer;
+  /** Separate INDIRECT-only buffer so carve never aliases storage(read-write) with INDIRECT. */
+  private readonly dispatchIndirect: GPUBuffer;
   private readonly compactIndirect: GPUBuffer;
   private readonly capUniform: GPUBuffer;
   private readonly viewUniform: GPUBuffer;
@@ -314,7 +316,14 @@ export class SurfelCloud {
     this.freeList = storage(capacity * 4);
     this.drawList = storage(capacity * 4);
     this.ctrl = storage(CTRL_WORDS * 4, GPUBufferUsage.COPY_SRC);
-    this.indirect = storage(32, GPUBufferUsage.INDIRECT);
+    this.indirect = storage(
+      32,
+      GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC,
+    );
+    this.dispatchIndirect = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+    });
     this.compactIndirect = storage(16, GPUBufferUsage.INDIRECT);
     const uniform = (bytes: number): GPUBuffer =>
       device.createBuffer({
@@ -701,6 +710,11 @@ export class SurfelCloud {
       new Uint32Array([0, 1, 0, 0, 0, 1, 1, 0]),
     );
     this.device.queue.writeBuffer(
+      this.dispatchIndirect,
+      0,
+      new Uint32Array([0, 1, 1, 0]),
+    );
+    this.device.queue.writeBuffer(
       this.compactIndirect,
       0,
       new Uint32Array([0, 1, 0, 0]),
@@ -799,9 +813,13 @@ export class SurfelCloud {
     );
     compute.setPipeline(this.settle);
     compute.dispatchWorkgroups(1);
-    compute.setPipeline(this.carve);
-    this.dispatchPerSlot(compute);
     compute.end();
+    encoder.copyBufferToBuffer(this.indirect, 16, this.dispatchIndirect, 0, 12);
+    const carvePass = encoder.beginComputePass();
+    carvePass.setBindGroup(0, this.fusionBindGroup!);
+    carvePass.setPipeline(this.carve);
+    this.dispatchPerSlot(carvePass);
+    carvePass.end();
     device.queue.submit([encoder.finish()]);
   }
 
@@ -1345,7 +1363,7 @@ export class SurfelCloud {
   }
 
   private dispatchPerSlot(pass: GPUComputePassEncoder): void {
-    pass.dispatchWorkgroupsIndirect(this.indirect, 16);
+    pass.dispatchWorkgroupsIndirect(this.dispatchIndirect, 0);
   }
 
   private writeView(
