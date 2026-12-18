@@ -89,7 +89,7 @@ const state = {
   lit: params.get('lit') === '1',
   rate: Number(params.get('rate') ?? 4),
   captureSize: 0,
-  texelOffset: Number(params.get('texel') ?? 0),
+  texelOffset: Number(params.get('texel') ?? 0.5),
   showInset: true,
   reference: false,
   lastSendAt: -Infinity,
@@ -125,6 +125,7 @@ const state = {
   renderSubmittedAt: 0,
   renderMs: 0,
   planning: false,
+  lightingPending: false,
   ready: false,
 };
 
@@ -142,7 +143,8 @@ function capacityFor(software: boolean): number {
 function captureSizeFor(software: boolean): number {
   const requested = Number(params.get('capture'));
   if (Number.isFinite(requested) && requested >= 128) return requested;
-  return software ? 768 : 1024;
+  // 1440 × 1440 = 2,073,600 px matches the viewer's maxPixelCount cap.
+  return software ? 768 : 1440;
 }
 
 function setCaptureSize(size: number): void {
@@ -293,7 +295,7 @@ async function planOnce(): Promise<void> {
     camera == null
   )
     return;
-  if (client.busy || state.rate <= 0) return;
+  if (client.busy || state.lightingPending || state.rate <= 0) return;
   const now = performance.now();
   if (now - state.lastSendAt < 1000 / state.rate) return;
 
@@ -713,10 +715,20 @@ function bindToolbar(): void {
   });
   const lit = document.getElementById('lit') as HTMLInputElement;
   lit.checked = state.lit;
+  let lightingVersion = 0;
   lit.addEventListener('change', () => {
     state.lit = lit.checked;
+    state.lightingPending = true;
+    const version = ++lightingVersion;
+    state.client?.cancel();
     viewer.noDefaultLights = !state.lit;
-    flush('lighting changed');
+    // vertex-viewer throttles updateStreamAttributes() by 50 ms; wait past
+    // that window so updateStream is queued ahead of the post-flush captures.
+    window.setTimeout(() => {
+      if (lightingVersion !== version) return;
+      state.lightingPending = false;
+      flush('lighting changed');
+    }, 100);
   });
   const motion = document.getElementById('motion') as HTMLSelectElement;
   motion.addEventListener('change', () => {
@@ -791,14 +803,26 @@ async function start(): Promise<void> {
 
   await defineCustomElements(window);
   await customElements.whenDefined('vertex-viewer');
+  const waitForFinal = params.get('final') === '1';
   viewer.configEnv = config.env;
-  if (config.network != null) {
-    viewer.config = JSON.stringify({ network: config.network });
-  }
+  viewer.config = JSON.stringify({
+    ...(config.network != null ? { network: config.network } : {}),
+    flags: {
+      adaptiveRendering: false,
+      throttleFrameDelivery: false,
+    },
+    EXPERIMENTAL_adaptiveRendering: {
+      imageMinScale: 1,
+      imageMaxScale: 1,
+      jpegMinQuality: 95,
+      jpegMaxQuality: 100,
+    },
+  });
+  viewer.enableTemporalRefinement = waitForFinal;
   viewer.noDefaultLights = !state.lit;
 
   const client = new CaptureClient(viewer);
-  client.waitForFinal = params.get('final') === '1';
+  client.waitForFinal = waitForFinal;
   client.onUnsolicited = handleUnsolicited;
   state.client = client;
 
