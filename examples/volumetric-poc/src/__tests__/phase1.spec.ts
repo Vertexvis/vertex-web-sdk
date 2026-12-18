@@ -90,6 +90,7 @@ describe('volumetric-poc Phase 1 fixes', () => {
           fovHeight: halfH * 2,
           stride: 1,
         },
+        projection: 'orthographic',
         image: {} as ImageBitmap,
         depth,
         width: frameHeight,
@@ -103,6 +104,7 @@ describe('volumetric-poc Phase 1 fixes', () => {
         dir: { x: 0, y: 0, z: -1 },
         halfW: halfH,
         halfH,
+        near: 0,
         range: 4,
         bounds: unitBounds,
         contentKey: 'unit',
@@ -485,6 +487,7 @@ describe('volumetric-poc Phase 1 fixes', () => {
           sceneViewSummary: {},
           camera: {
             isOrthographic: () => true,
+            isPerspective: () => false,
             direction: { x: 0, y: 0, z: -1 },
             up: { x: 0, y: 1, z: 0 },
             lookAt: { x: 0, y: 0, z: 0 },

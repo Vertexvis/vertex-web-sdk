@@ -9,6 +9,7 @@ import {
   isStartupFrameReady,
   type ReferenceImage,
   sceneContentKey,
+  unprojectCapturePixel,
 } from './captures';
 import { loadConfig } from './config';
 import { type Box3, sphereOf, v3, type Vec3 } from './math';
@@ -220,24 +221,7 @@ function checkUnprojection(
     if (d === 0xffff) continue;
     const px = i % capture.width;
     const py = Math.floor(i / capture.width);
-    const fx =
-      capture.rect.x +
-      (px + state.texelOffset) * (capture.rect.width / capture.width);
-    const fy =
-      capture.rect.y +
-      (py + state.texelOffset) * (capture.rect.height / capture.height);
-    const x = (2 * fx) / capture.frameWidth - 1;
-    const y = 1 - (2 * fy) / capture.frameHeight;
-    const p = v3.add(
-      capture.origin,
-      v3.add(
-        v3.add(
-          v3.scale(capture.right, x * capture.halfW),
-          v3.scale(capture.up, y * capture.halfH),
-        ),
-        v3.scale(capture.dir, (d / 65535) * capture.range),
-      ),
-    );
+    const p = unprojectCapturePixel(capture, px, py, d, state.texelOffset);
     total++;
     if (
       p.x >= bounds.min.x - tol &&

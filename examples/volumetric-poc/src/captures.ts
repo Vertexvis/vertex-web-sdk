@@ -1,34 +1,44 @@
 import type {
   ReceivedFrame,
   ReceivedOrthographicCamera,
+  ReceivedPerspectiveCamera,
 } from '@vertexvis/viewer';
 
 import { type Box3, sphereOf, v3, type Vec3 } from './math';
 
 export type CaptureKind = 'view' | 'overview' | 'focus' | 'tilted';
+export type CaptureProjection = 'orthographic' | 'perspective';
 
 export interface CaptureRequest {
   kind: CaptureKind;
+  /** Projection to request from the server; defaults to `'orthographic'`. */
+  projection?: CaptureProjection;
   /** Unit view direction. */
   dir: Vec3;
   up: Vec3;
   /** A point the capture should be centred on. */
   target: Vec3;
-  /** World height of the capture's view. */
+  /** World height of an orthographic capture's view (or target-plane height for perspective). */
   fovHeight: number;
+  /** Eye position when `projection === 'perspective'`. */
+  position?: Vec3;
+  /** Vertical field of view in degrees when `projection === 'perspective'`. */
+  fovY?: number;
   /** Fuse every `stride`-th pixel in each direction. */
   stride: number;
 }
 
 /**
- * An orthographic colour and depth image with everything needed to turn its
- * pixels into world points: pixel (i, j) of the cropped image lies on the ray
- * `origin + right * x * halfW + up * y * halfH + dir * t`, where x and y are
- * the pixel's position in the full frame in [-1, 1] and t = depth * range.
+ * An orthographic or perspective colour and linear-depth image with everything
+ * needed to turn its pixels into world points:
+ * - Orthographic: `origin + right * (x * halfW) + up * (y * halfH) + dir * (d * range)`
+ * - Perspective:  `origin + right * (x * halfW * z) + up * (y * halfH * z) + dir * z`
+ *   where `z = near + d * range`, `halfH = tan(fovY / 2)`, `halfW = halfH * aspect`.
  */
 export interface Capture {
   id: string;
   request: CaptureRequest;
+  projection: CaptureProjection;
   image: ImageBitmap;
   depth: Uint16Array;
   /** Size of the cropped image (and of the depth image). */
@@ -43,6 +53,8 @@ export interface Capture {
   dir: Vec3;
   halfW: number;
   halfH: number;
+  /** Near plane eye-Z for perspective captures; 0 for orthographic (baked into `origin`). */
+  near: number;
   range: number;
   bounds: Box3;
   contentKey: string;
@@ -68,6 +80,7 @@ export type CaptureFailure =
   | 'no-depth'
   | 'partial'
   | 'not-orthographic'
+  | 'not-perspective'
   | 'no-stream';
 
 export interface FrameLogEntry {
@@ -94,6 +107,54 @@ interface Pending {
   sentAt: number;
   resolve: (result: Capture | CaptureFailure) => void;
   timer: number;
+}
+
+/** Unprojects one cropped-image pixel `(px, py)` with 16-bit depth `d` into world space. */
+export function unprojectCapturePixel(
+  capture: Pick<
+    Capture,
+    | 'projection'
+    | 'width'
+    | 'height'
+    | 'frameWidth'
+    | 'frameHeight'
+    | 'rect'
+    | 'origin'
+    | 'right'
+    | 'up'
+    | 'dir'
+    | 'halfW'
+    | 'halfH'
+    | 'near'
+    | 'range'
+  >,
+  px: number,
+  py: number,
+  d: number,
+  texelOffset: number,
+): Vec3 {
+  const fx =
+    capture.rect.x + (px + texelOffset) * (capture.rect.width / capture.width);
+  const fy =
+    capture.rect.y +
+    (py + texelOffset) * (capture.rect.height / capture.height);
+  const x = (2 * fx) / capture.frameWidth - 1;
+  const y = 1 - (2 * fy) / capture.frameHeight;
+  const z =
+    capture.projection === 'perspective'
+      ? capture.near + (d / 65535) * capture.range
+      : (d / 65535) * capture.range;
+  const scale = capture.projection === 'perspective' ? z : 1;
+  return v3.add(
+    capture.origin,
+    v3.add(
+      v3.add(
+        v3.scale(capture.right, x * capture.halfW * scale),
+        v3.scale(capture.up, y * capture.halfH * scale),
+      ),
+      v3.scale(capture.dir, z),
+    ),
+  );
 }
 
 /**
@@ -188,16 +249,23 @@ export class CaptureClient {
     if (stream == null) return Promise.resolve('no-stream');
     this.pending?.resolve('superseded');
 
+    const isPerspective =
+      request.projection === 'perspective' &&
+      request.position != null &&
+      request.fovY != null;
+
     // The SDK derives an orthographic frame's near and far planes from the
     // bounding sphere around a look-at on the plane through the sphere's
     // centre. Sending the look-at already on that plane keeps the server's
     // depth range and the frame's camera in agreement.
     const sphere = sphereOf(bounds);
     const dir = v3.normalize(request.dir);
-    const lookAt = v3.add(
-      request.target,
-      v3.scale(dir, v3.dot(v3.sub(sphere.center, request.target), dir)),
-    );
+    const lookAt = isPerspective
+      ? request.target
+      : v3.add(
+          request.target,
+          v3.scale(dir, v3.dot(v3.sub(sphere.center, request.target), dir)),
+        );
     const id = crypto.randomUUID();
 
     return new Promise((resolve) => {
@@ -218,17 +286,30 @@ export class CaptureClient {
       };
       this.pending = pending;
       this.sent++;
+      const cameraPayload = isPerspective
+        ? {
+            perspective: {
+              position: request.position!,
+              lookAt,
+              up: request.up,
+              fovY: { value: request.fovY! },
+            },
+            position: request.position!,
+            lookAt,
+            up: request.up,
+          }
+        : {
+            orthographic: {
+              viewVector: v3.scale(dir, sphere.radius),
+              lookAt,
+              up: request.up,
+              fovHeight: request.fovHeight,
+            },
+          };
       stream
         .replaceCamera(
           {
-            camera: {
-              orthographic: {
-                viewVector: v3.scale(dir, sphere.radius),
-                lookAt,
-                up: request.up,
-                fovHeight: request.fovHeight,
-              },
-            },
+            camera: cameraPayload,
             frameCorrelationId: { value: id },
           },
           false,
@@ -355,7 +436,10 @@ export class CaptureClient {
       const hasDepth =
         ownsDepth ||
         (pending.depthBytes != null && depthBytes === pending.depthBytes);
-      if (!frame.scene.camera.isOrthographic()) {
+      const wantPerspective = pending.request.projection === 'perspective';
+      if (wantPerspective && !frame.scene.camera.isPerspective()) {
+        pending.resolve('not-perspective');
+      } else if (!wantPerspective && !frame.scene.camera.isOrthographic()) {
         pending.resolve('not-orthographic');
       } else if (!hasDepth) {
         pending.resolve('no-depth');
@@ -412,28 +496,51 @@ export class CaptureClient {
     kind: CaptureRequest['kind'],
   ): Promise<Capture> | undefined {
     const camera = frame.scene.camera;
-    if (!camera.isOrthographic() || frame.depthBufferBytes == null)
-      return undefined;
-    const ortho = camera as ReceivedOrthographicCamera;
-    return this.decode(frame, {
-      id: crypto.randomUUID(),
-      request: {
-        kind,
-        dir: v3.normalize(ortho.direction),
-        up: ortho.up,
-        target: ortho.lookAt,
-        fovHeight: 2 * ortho.top,
-        stride: 1,
-      },
-      sentAt: performance.now(),
-    });
+    if (frame.depthBufferBytes == null) return undefined;
+    if (camera.isOrthographic()) {
+      const ortho = camera as ReceivedOrthographicCamera;
+      return this.decode(frame, {
+        id: crypto.randomUUID(),
+        request: {
+          kind,
+          projection: 'orthographic',
+          dir: v3.normalize(ortho.direction),
+          up: ortho.up,
+          target: ortho.lookAt,
+          fovHeight: 2 * ortho.top,
+          stride: 1,
+        },
+        sentAt: performance.now(),
+      });
+    }
+    if (camera.isPerspective()) {
+      const persp = camera as ReceivedPerspectiveCamera;
+      const dist = v3.dist(persp.position, persp.lookAt);
+      return this.decode(frame, {
+        id: crypto.randomUUID(),
+        request: {
+          kind,
+          projection: 'perspective',
+          dir: v3.normalize(persp.direction),
+          up: persp.up,
+          target: persp.lookAt,
+          position: persp.position,
+          fovY: persp.fovY,
+          fovHeight: 2 * dist * Math.tan((persp.fovY * Math.PI) / 360),
+          stride: 1,
+        },
+        sentAt: performance.now(),
+      });
+    }
+    return undefined;
   }
 
   private async decode(
     frame: ReceivedFrame,
     pending: Pick<Pending, 'id' | 'request' | 'sentAt'>,
   ): Promise<Capture> {
-    const camera = frame.scene.camera as ReceivedOrthographicCamera;
+    const camera = frame.scene.camera;
+    const isPerspective = camera.isPerspective();
     const attr = frame.image.imageAttr;
     const [image, depthBuffer] = await Promise.all([
       createImageBitmap(
@@ -468,9 +575,28 @@ export class CaptureClient {
     const depthBytes = frame.depthBufferBytes?.byteLength ?? 0;
     this.bytes += colorBytes + depthBytes;
 
+    let origin: Vec3;
+    let halfW: number;
+    let halfH: number;
+    let near: number;
+    if (isPerspective) {
+      const persp = camera as ReceivedPerspectiveCamera;
+      origin = persp.position;
+      halfH = Math.tan((persp.fovY * Math.PI) / 360);
+      halfW = halfH * persp.aspectRatio;
+      near = persp.near;
+    } else {
+      const ortho = camera as ReceivedOrthographicCamera;
+      origin = v3.add(ortho.lookAt, v3.scale(dir, ortho.near));
+      halfW = ortho.right;
+      halfH = ortho.top;
+      near = 0;
+    }
+
     return {
       id: pending.id,
       request: pending.request,
+      projection: isPerspective ? 'perspective' : 'orthographic',
       image,
       depth,
       width: rect.width,
@@ -478,12 +604,13 @@ export class CaptureClient {
       frameWidth: attr.frameDimensions.width,
       frameHeight: attr.frameDimensions.height,
       rect,
-      origin: v3.add(camera.lookAt, v3.scale(dir, camera.near)),
+      origin,
       right,
       up,
       dir,
-      halfW: camera.right,
-      halfH: camera.top,
+      halfW,
+      halfH,
+      near,
       range: camera.far - camera.near,
       bounds: frame.scene.boundingBox,
       contentKey: sceneContentKey(frame),

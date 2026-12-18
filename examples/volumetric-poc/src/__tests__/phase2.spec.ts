@@ -1,7 +1,12 @@
 import type { ReceivedFrame } from '@vertexvis/viewer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { isStartupFrameReady } from '../captures';
+import {
+  type Capture,
+  CaptureClient,
+  isStartupFrameReady,
+  unprojectCapturePixel,
+} from '../captures';
 
 function startupFrame(
   partialFrame: boolean,
@@ -36,6 +41,140 @@ describe('Phase 2 volumetric-poc fixes', () => {
         false,
       );
       expect(isStartupFrameReady(startupFrame(true, 640, 480), 500)).toBe(true);
+    });
+  });
+
+  describe('perspective capture transport and unprojection', () => {
+    it('unprojectCapturePixel matches linear eye-Z perspective geometry', () => {
+      const fovY = 90;
+      const halfH = Math.tan((fovY * Math.PI) / 360); // 1.0
+      const cap = {
+        projection: 'perspective' as const,
+        width: 100,
+        height: 100,
+        frameWidth: 100,
+        frameHeight: 100,
+        rect: { x: 0, y: 0, width: 100, height: 100 },
+        origin: { x: 0, y: 0, z: 10 },
+        right: { x: 1, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        dir: { x: 0, y: 0, z: -1 },
+        halfW: halfH,
+        halfH,
+        near: 1,
+        range: 9,
+      };
+      // Centre pixel (49.5 + 0.5 = 50 -> ndc = 0,0) at mid depth (z = 1 + 0.5 * 9 = 5.5)
+      const center = unprojectCapturePixel(cap, 49.5, 49.5, 32767.5, 0.5);
+      expect(center.x).toBeCloseTo(0, 4);
+      expect(center.y).toBeCloseTo(0, 4);
+      expect(center.z).toBeCloseTo(4.5, 4);
+
+      // Top-right corner (fx = 100, fy = 0 -> ndc = +1, +1) at z = 5.5 -> (+5.5, +5.5, 4.5)
+      const corner = unprojectCapturePixel(cap, 99.5, -0.5, 32767.5, 0.5);
+      expect(corner.x).toBeCloseTo(5.5, 4);
+      expect(corner.y).toBeCloseTo(5.5, 4);
+      expect(corner.z).toBeCloseTo(4.5, 4);
+    });
+
+    it('CaptureClient sends perspective replaceCamera and decodes perspective frames', async () => {
+      const replaceCamera = vi.fn((_req: unknown, _withResp?: boolean) =>
+        Promise.resolve(),
+      );
+      const viewer = {
+        stream: { replaceCamera },
+      } as unknown as HTMLVertexViewerElement;
+      const client = new CaptureClient(viewer);
+
+      const origWindow = (globalThis as unknown as { window?: unknown }).window;
+      const origCreateImageBitmap = globalThis.createImageBitmap;
+      (globalThis as unknown as { window: unknown }).window = {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      };
+      globalThis.createImageBitmap = vi.fn(() =>
+        Promise.resolve({ width: 4, height: 4 } as ImageBitmap),
+      );
+      try {
+        const bounds = {
+          min: { x: -10, y: -10, z: -10 },
+          max: { x: 10, y: 10, z: 10 },
+        };
+        const promise = client.request(
+          {
+            kind: 'focus',
+            projection: 'perspective',
+            position: { x: 0, y: 0, z: 2 },
+            target: { x: 0, y: 0, z: 0 },
+            dir: { x: 0, y: 0, z: -1 },
+            up: { x: 0, y: 1, z: 0 },
+            fovY: 45,
+            fovHeight: 2,
+            stride: 1,
+          },
+          bounds,
+        );
+
+        expect(replaceCamera).toHaveBeenCalledTimes(1);
+        const sentArg = replaceCamera.mock.calls[0][0] as {
+          camera: { perspective?: { fovY: { value: number } } };
+          frameCorrelationId: { value: string };
+        };
+        expect(sentArg.camera.perspective?.fovY.value).toBe(45);
+
+        const depthPixels = new Uint16Array(16).fill(32768);
+        const frame = {
+          correlationIds: [sentArg.frameCorrelationId.value],
+          temporalRefinementCorrelationId: '',
+          sequenceNumber: 7,
+          partialFrame: false,
+          depthBufferBytes: new Uint8Array([1, 2, 3]),
+          depthBuffer: () => Promise.resolve({ pixels: depthPixels }),
+          image: {
+            imageBytes: new Uint8Array([4, 5]),
+            imageAttr: {
+              frameDimensions: { width: 100, height: 100 },
+              imageRect: { x: 10, y: 20, width: 4, height: 4 },
+              imageScale: 1,
+            },
+          },
+          scene: {
+            hasChanged: true,
+            boundingBox: bounds,
+            crossSection: { sectionPlanes: [] },
+            modelViewId: undefined,
+            sceneViewSummary: { visibleSummary: { count: 1 } },
+            camera: {
+              isOrthographic: () => false,
+              isPerspective: () => true,
+              position: { x: 0, y: 0, z: 2 },
+              lookAt: { x: 0, y: 0, z: 0 },
+              direction: { x: 0, y: 0, z: -1 },
+              up: { x: 0, y: 1, z: 0 },
+              near: 0.5,
+              far: 12.5,
+              fovY: 45,
+              aspectRatio: 1,
+            },
+          },
+        } as unknown as ReceivedFrame;
+
+        client.ingest(frame);
+        const result = await promise;
+        expect(typeof result).toBe('object');
+        const cap = result as Capture;
+        expect(cap.projection).toBe('perspective');
+        expect(cap.origin).toEqual({ x: 0, y: 0, z: 2 });
+        expect(cap.near).toBe(0.5);
+        expect(cap.range).toBe(12);
+        expect(cap.halfH).toBeCloseTo(Math.tan((45 * Math.PI) / 360), 6);
+        expect(cap.halfW).toBeCloseTo(cap.halfH, 6);
+      } finally {
+        globalThis.createImageBitmap = origCreateImageBitmap;
+        if (origWindow == null) {
+          delete (globalThis as unknown as { window?: unknown }).window;
+        }
+      }
     });
   });
 });
