@@ -9,6 +9,7 @@ import {
 } from './math';
 import {
   cloudShader,
+  compactShader,
   fusionShader,
   indexMapShader,
   maintenanceShader,
@@ -209,8 +210,11 @@ export class SurfelCloud {
   /** Surfels per eviction rank, then the lowest rank an eviction removes. */
   private readonly ranks: GPUBuffer;
   private readonly freeList: GPUBuffer;
+  private readonly drawList: GPUBuffer;
   private readonly ctrl: GPUBuffer;
+  /** [0..3]: drawIndirect for highWater; [4..6]: dispatchWorkgroupsIndirect. */
   private readonly indirect: GPUBuffer;
+  private readonly compactIndirect: GPUBuffer;
   private readonly capUniform: GPUBuffer;
   private readonly viewUniform: GPUBuffer;
   private readonly scoreUniform: GPUBuffer;
@@ -230,7 +234,11 @@ export class SurfelCloud {
   private readonly cutPipeline: GPUComputePipeline;
   private readonly evictPipeline: GPUComputePipeline;
   private readonly maintBindGroup: GPUBindGroup;
+  private readonly compactResetPipeline: GPUComputePipeline;
+  private readonly compactPipeline: GPUComputePipeline;
+  private readonly compactBindGroup: GPUBindGroup;
   private readonly cloudPipeline: GPURenderPipeline;
+  private readonly cloudIndexedPipeline: GPURenderPipeline;
   private readonly scorePipeline: GPURenderPipeline;
   private readonly cloudBindGroup: GPUBindGroup;
   private readonly scoreBindGroup: GPUBindGroup;
@@ -287,8 +295,10 @@ export class SurfelCloud {
     this.visible = storage(capacity * 4);
     this.ranks = storage(EVICT_RANKS * 4 + 4);
     this.freeList = storage(capacity * 4);
+    this.drawList = storage(capacity * 4);
     this.ctrl = storage(CTRL_WORDS * 4, GPUBufferUsage.COPY_SRC);
-    this.indirect = storage(16, GPUBufferUsage.INDIRECT);
+    this.indirect = storage(32, GPUBufferUsage.INDIRECT);
+    this.compactIndirect = storage(16, GPUBufferUsage.INDIRECT);
     const uniform = (bytes: number): GPUBuffer =>
       device.createBuffer({
         size: bytes,
@@ -410,10 +420,46 @@ export class SurfelCloud {
       ],
     });
 
+    const compactLayout = device.createBindGroupLayout({
+      entries: [
+        buf(0, C, 'uniform'),
+        ...[1, 2, 3, 4, 5].map((b) => buf(b, C, 'read-only-storage')),
+        ...[6, 7, 8].map((b) => buf(b, C, 'storage')),
+      ],
+    });
+    const compactModule = device.createShaderModule({ code: compactShader });
+    const compactPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [compactLayout],
+    });
+    this.compactResetPipeline = compute(
+      compactModule,
+      compactPipelineLayout,
+      'compactReset',
+    );
+    this.compactPipeline = compute(
+      compactModule,
+      compactPipelineLayout,
+      'compact',
+    );
+    this.compactBindGroup = device.createBindGroup({
+      layout: compactLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.viewUniform } },
+        { binding: 1, resource: { buffer: this.pos } },
+        { binding: 2, resource: { buffer: this.nrm } },
+        { binding: 3, resource: { buffer: this.rc } },
+        { binding: 4, resource: { buffer: this.flags } },
+        { binding: 5, resource: { buffer: this.absorbed } },
+        { binding: 6, resource: { buffer: this.ctrl } },
+        { binding: 7, resource: { buffer: this.drawList } },
+        { binding: 8, resource: { buffer: this.compactIndirect } },
+      ],
+    });
+
     const cloudLayout = device.createBindGroupLayout({
       entries: [
         buf(0, V | F, 'uniform'),
-        ...[1, 2, 3, 4, 5, 6].map((b) => buf(b, V, 'read-only-storage')),
+        ...[1, 2, 3, 4, 5, 6, 7].map((b) => buf(b, V, 'read-only-storage')),
       ],
     });
     this.cloudLayout = cloudLayout;
@@ -422,15 +468,16 @@ export class SurfelCloud {
       bindGroupLayouts: [cloudLayout],
     });
     const cloudPipeline = (
-      entryPoint: string,
+      vertexEntry: string,
+      fragmentEntry: string,
       targetFormat: GPUTextureFormat,
     ): GPURenderPipeline =>
       device.createRenderPipeline({
         layout: cloudPipelineLayout,
-        vertex: { module: cloudModule, entryPoint: 'vs' },
+        vertex: { module: cloudModule, entryPoint: vertexEntry },
         fragment: {
           module: cloudModule,
-          entryPoint,
+          entryPoint: fragmentEntry,
           targets: [{ format: targetFormat }],
         },
         primitive: { topology: 'triangle-list' },
@@ -440,8 +487,9 @@ export class SurfelCloud {
           depthCompare: 'less',
         },
       });
-    this.cloudPipeline = cloudPipeline('fs', format);
-    this.scorePipeline = cloudPipeline('fsScore', 'rgba32float');
+    this.cloudPipeline = cloudPipeline('vs', 'fs', format);
+    this.cloudIndexedPipeline = cloudPipeline('vsIndexed', 'fs', format);
+    this.scorePipeline = cloudPipeline('vs', 'fsScore', 'rgba32float');
     const cloudEntries = (uniformBuffer: GPUBuffer): GPUBindGroupEntry[] => [
       { binding: 0, resource: { buffer: uniformBuffer } },
       { binding: 1, resource: { buffer: this.pos } },
@@ -450,6 +498,7 @@ export class SurfelCloud {
       { binding: 4, resource: { buffer: this.rc } },
       { binding: 5, resource: { buffer: this.flags } },
       { binding: 6, resource: { buffer: this.absorbed } },
+      { binding: 7, resource: { buffer: this.drawList } },
     ];
     this.cloudBindGroup = device.createBindGroup({
       layout: cloudLayout,
@@ -566,8 +615,18 @@ export class SurfelCloud {
     this.device.queue.writeBuffer(
       this.indirect,
       0,
+      new Uint32Array([0, 1, 0, 0, 0, 1, 1, 0]),
+    );
+    this.device.queue.writeBuffer(
+      this.compactIndirect,
+      0,
       new Uint32Array([0, 1, 0, 0]),
     );
+  }
+
+  /** Drops any active view-level LOD immediately (e.g. while zooming closer). */
+  public clearViewLevel(): void {
+    this.levelBuild = 0;
   }
 
   public fuse(capture: Capture, stride: number, options: FuseOptions): void {
@@ -821,6 +880,7 @@ export class SurfelCloud {
         4: rc,
         5: flags,
         6: none,
+        7: none,
       });
     this.levelTargets = {
       width,
@@ -1000,6 +1060,14 @@ export class SurfelCloud {
     }
     this.writeView(this.viewUniform, view, width, height, height, mode, lit);
     const encoder = this.device.createCommandEncoder();
+    const cull = encoder.beginComputePass();
+    cull.setBindGroup(0, this.compactBindGroup);
+    cull.setPipeline(this.compactResetPipeline);
+    cull.dispatchWorkgroups(1);
+    cull.setPipeline(this.compactPipeline);
+    this.dispatchPerSlot(cull);
+    cull.end();
+
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -1021,10 +1089,11 @@ export class SurfelCloud {
         depthStoreOp: 'discard',
       },
     });
-    pass.setPipeline(this.cloudPipeline);
+    pass.setPipeline(this.cloudIndexedPipeline);
     pass.setBindGroup(0, this.cloudBindGroup);
-    pass.drawIndirect(this.indirect, 0);
+    pass.drawIndirect(this.compactIndirect, 0);
     if (this.levelBuild !== 0 && this.levelTargets != null) {
+      pass.setPipeline(this.cloudPipeline);
       pass.setBindGroup(0, this.levelTargets.display);
       pass.drawIndirect(this.levelTargets.indirect, 0);
     }
@@ -1107,7 +1176,7 @@ export class SurfelCloud {
   }
 
   private dispatchPerSlot(pass: GPUComputePassEncoder): void {
-    pass.dispatchWorkgroups(Math.ceil(this.capacity / 256));
+    pass.dispatchWorkgroupsIndirect(this.indirect, 16);
   }
 
   private writeView(

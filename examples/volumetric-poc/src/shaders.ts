@@ -338,7 +338,7 @@ const fusionBindings = /* wgsl */ `
 @group(0) @binding(8) var depthTex: texture_2d<u32>;
 @group(0) @binding(9) var colorTex: texture_2d<f32>;
 @group(0) @binding(10) var indexTex: texture_2d<u32>;
-@group(0) @binding(11) var<storage, read_write> indirect: array<u32, 4>;
+@group(0) @binding(11) var<storage, read_write> indirect: array<u32, 8>;
 
 fn imageSizeI() -> vec2i {
   return vec2i(cap.imageSize);
@@ -852,6 +852,10 @@ fn settle() {
   indirect[1] = 1u;
   indirect[2] = 0u;
   indirect[3] = 0u;
+  indirect[4] = (hw + 255u) / 256u;
+  indirect[5] = 1u;
+  indirect[6] = 1u;
+  indirect[7] = 0u;
 }
 
 /**
@@ -1074,6 +1078,81 @@ fn evict(@builtin(global_invocation_id) gid: vec3u) {
 `;
 
 /**
+ * Frustum, back-face, and absorption culling into a compact surfel draw list
+ * so display draws only visible surfels rather than all \`highWater * 6\` verts.
+ */
+export const compactShader = /* wgsl */ `
+${common}
+
+struct View {
+  viewProj: mat4x4f,
+  eye: vec3f,
+  pixelAngle: f32,
+  camRight: vec3f,
+  targetPixelAngle: f32,
+  camUp: vec3f,
+  mode: u32,
+  camDir: vec3f,
+  lit: u32,
+  box: Box,
+  tune: vec4f,
+  level: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> pos: array<vec2u>;
+@group(0) @binding(2) var<storage, read> nrm: array<u32>;
+@group(0) @binding(3) var<storage, read> rc: array<u32>;
+@group(0) @binding(4) var<storage, read> mflags: array<u32>;
+@group(0) @binding(5) var<storage, read> absorbed: array<u32>;
+@group(0) @binding(6) var<storage, read_write> ctrl: Ctrl;
+@group(0) @binding(7) var<storage, read_write> drawList: array<u32>;
+@group(0) @binding(8) var<storage, read_write> compactIndirect: array<atomic<u32>, 4>;
+
+@compute @workgroup_size(1)
+fn compactReset() {
+  atomicStore(&compactIndirect[0], 0u);
+  atomicStore(&compactIndirect[1], 1u);
+  atomicStore(&compactIndirect[2], 0u);
+  atomicStore(&compactIndirect[3], 0u);
+}
+
+@compute @workgroup_size(256)
+fn compact(@builtin(global_invocation_id) gid: vec3u) {
+  let s = gid.x;
+  let hw = min(atomicLoad(&ctrl.highWater), ctrl.capacity);
+  if (s >= hw) { return; }
+  let m = mflags[s];
+  if ((m & ALIVE) == 0u) { return; }
+  if (view.level.x != 0u && absorbed[s] == absorbedTag(view.level.x, m)) { return; }
+  let w = decodePos(pos[s], view.box);
+  let toEye = view.eye - w;
+  let dist = length(toEye);
+  let v = toEye / max(dist, 1e-6);
+  let normalOk = (m & NORMAL_OK) != 0u;
+  let oriented = normalOk && view.tune.y == 0.0;
+  if (oriented && dot(decodeNormal(nrm[s]), v) < view.tune.z) { return; }
+  let rcv = unpack2x16float(rc[s]);
+  let minRadius = view.tune.w * view.targetPixelAngle * dist;
+  let major = max(rcv.x * stretchOf(m) * view.tune.x, minRadius) * 1.42;
+  let clip = view.viewProj * vec4f(w, 1.0);
+  let vp = view.viewProj;
+  let rx = length(vec3f(vp[0].x, vp[1].x, vp[2].x)) * major;
+  let ry = length(vec3f(vp[0].y, vp[1].y, vp[2].y)) * major;
+  let rz = length(vec3f(vp[0].z, vp[1].z, vp[2].z)) * major;
+  let rw = length(vec3f(vp[0].w, vp[1].w, vp[2].w)) * major;
+  if (clip.w + rw <= 0.0) { return; }
+  if (abs(clip.x) > clip.w + rw + rx) { return; }
+  if (abs(clip.y) > clip.w + rw + ry) { return; }
+  if (clip.z - rz > clip.w + rw) { return; }
+  let outIdx = atomicAdd(&compactIndirect[0], 6u) / 6u;
+  if (outIdx < ctrl.capacity) {
+    drawList[outIdx] = s;
+  }
+}
+`;
+
+/**
  * Draws the cloud from the user's perspective camera as oriented discs. The
  * \`fsScore\` entry point writes coverage, detail deficit and view depth for
  * the capture planner instead of colour.
@@ -1108,6 +1187,7 @@ struct View {
 @group(0) @binding(4) var<storage, read> rc: array<u32>;
 @group(0) @binding(5) var<storage, read> mflags: array<u32>;
 @group(0) @binding(6) var<storage, read> absorbed: array<u32>;
+@group(0) @binding(7) var<storage, read> drawList: array<u32>;
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -1119,10 +1199,7 @@ struct Out {
   @location(5) @interpolate(flat) flags: u32,
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vid: u32) -> Out {
-  let s = vid / 6u;
-  let vi = vid % 6u;
+fn buildVertex(s: u32, vi: u32) -> Out {
   var out: Out;
   out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
   let m = mflags[s];
@@ -1185,6 +1262,16 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   out.viewDepth = dot(rel, view.camDir);
   out.flags = m;
   return out;
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> Out {
+  return buildVertex(vid / 6u, vid % 6u);
+}
+
+@vertex
+fn vsIndexed(@builtin(vertex_index) vid: u32) -> Out {
+  return buildVertex(drawList[vid / 6u], vid % 6u);
 }
 
 fn heat(t: f32) -> vec3f {

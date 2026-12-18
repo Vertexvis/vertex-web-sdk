@@ -121,6 +121,7 @@ const state = {
   matchView: params.get('match') !== '0',
   /** What the view level was last built for. */
   levelKey: '',
+  levelDistance: 0,
   levelBusy: false,
   flushLog: [] as string[],
   referenceFor: undefined as UserCamera | undefined,
@@ -472,6 +473,7 @@ async function maintain(): Promise<void> {
       : '';
     if (key !== state.levelKey) {
       state.levelKey = key;
+      state.levelDistance = wanted ? v3.dist(view.position, view.lookAt) : 0;
       state.levelBusy = true;
       cloud.buildViewLevel(
         wanted ? view : undefined,
@@ -558,6 +560,17 @@ function tick(now: number): void {
     controller.camera != null &&
     !state.renderInFlight
   ) {
+    // Drop a stale view-level LOD immediately when zooming closer so full
+    // detail shows right away instead of waiting for the 500 ms rebuild tick.
+    if (
+      state.levelDistance > 0 &&
+      v3.dist(controller.camera.position, controller.camera.lookAt) <
+        state.levelDistance * 0.85
+    ) {
+      cloud.clearViewLevel();
+      state.levelKey = '';
+      state.levelDistance = 0;
+    }
     state.renderInFlight = true;
     state.renderSubmittedAt = now;
     cloud.render(
