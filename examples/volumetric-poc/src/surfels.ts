@@ -619,6 +619,8 @@ export class SurfelCloud {
       f.set([match.eye.x, match.eye.y, match.eye.z, match.pixelAngle], 36);
     }
     u[40] = options.coarse === true ? 1 : 0;
+    u[41] = capture.projection === 'perspective' ? 1 : 0;
+    f[42] = capture.near;
     device.queue.writeBuffer(this.capUniform, 0, uniform);
 
     const encoder = device.createCommandEncoder();

@@ -150,6 +150,9 @@ struct Cap {
   viewPixelAngle: f32,
   // Whether the capture is an overview, whose surfels form the coarse layer.
   coarse: u32,
+  // 0 = orthographic, 1 = perspective (linear eye-Z in [near, near + range]).
+  projection: u32,
+  near: f32,
 }
 
 @group(0) @binding(0) var<uniform> cap: Cap;
@@ -158,21 +161,45 @@ fn pixelToFrame(p: vec2f) -> vec2f {
   return cap.rectOrigin + (p + cap.texelOffset) * (cap.rectSize / cap.imageSize);
 }
 
+fn eyeZFromDepth(d: u32) -> f32 {
+  let t = f32(d) / 65535.0 * cap.range;
+  return select(t, cap.near + t, cap.projection != 0u);
+}
+
+fn rayDirAt(w: vec3f) -> vec3f {
+  return select(cap.dir, normalize(w - cap.origin), cap.projection != 0u);
+}
+
 fn unproject(p: vec2u, d: u32) -> vec3f {
   let f = pixelToFrame(vec2f(p));
   let ndc = vec2f(2.0 * f.x / cap.frame.x - 1.0, 1.0 - 2.0 * f.y / cap.frame.y);
-  return cap.origin + cap.right * (ndc.x * cap.halfW) + cap.up * (ndc.y * cap.halfH)
-    + cap.dir * (f32(d) / 65535.0 * cap.range);
+  let z = eyeZFromDepth(d);
+  let scale = select(1.0, z, cap.projection != 0u);
+  return cap.origin + cap.right * (ndc.x * cap.halfW * scale)
+    + cap.up * (ndc.y * cap.halfH * scale) + cap.dir * z;
 }
 
 /** Frame pixel coordinates and depth fraction of a world point. */
 fn toFrame(w: vec3f) -> vec3f {
   let rel = w - cap.origin;
+  let zEye = dot(rel, cap.dir);
+  if (cap.projection != 0u) {
+    if (zEye <= 1e-6) { return vec3f(-1.0, -1.0, -1.0); }
+    let ndc = vec2f(
+      dot(rel, cap.right) / (cap.halfW * zEye),
+      dot(rel, cap.up) / (cap.halfH * zEye),
+    );
+    return vec3f(
+      (ndc.x + 1.0) * 0.5 * cap.frame.x,
+      (1.0 - ndc.y) * 0.5 * cap.frame.y,
+      (zEye - cap.near) / cap.range,
+    );
+  }
   let ndc = vec2f(dot(rel, cap.right) / cap.halfW, dot(rel, cap.up) / cap.halfH);
   return vec3f(
     (ndc.x + 1.0) * 0.5 * cap.frame.x,
     (1.0 - ndc.y) * 0.5 * cap.frame.y,
-    dot(rel, cap.dir) / cap.range,
+    zEye / cap.range,
   );
 }
 
@@ -181,9 +208,10 @@ fn frameToRaster(f: vec2f) -> vec2f {
   return (f - cap.rectOrigin) * (cap.imageSize / cap.rectSize) - cap.texelOffset + 0.5;
 }
 
-/** World size of one image pixel. */
-fn pixelWorld() -> f32 {
-  return cap.footprint * cap.rectSize.y / cap.imageSize.y;
+/** World size of one image pixel at eye-Z \`eyeZ\`. */
+fn pixelWorldAt(eyeZ: f32) -> f32 {
+  let scale = select(1.0, max(eyeZ, 1e-6), cap.projection != 0u);
+  return cap.footprint * scale * cap.rectSize.y / cap.imageSize.y;
 }
 
 fn depthQuantum() -> f32 {
@@ -191,13 +219,13 @@ fn depthQuantum() -> f32 {
 }
 
 // Smallest disc radius, so that a surfel much finer than the capture is found.
-fn minDiscRadius() -> f32 {
-  return 0.5 * pixelWorld();
+fn minDiscRadiusAt(eyeZ: f32) -> f32 {
+  return 0.5 * pixelWorldAt(eyeZ);
 }
 
 // How far from a surfel's plane a sample of the same surface may lie.
-fn planeTolerance(major: f32) -> f32 {
-  return 0.35 * major + pixelWorld() + 4.0 * depthQuantum();
+fn planeToleranceAt(major: f32, eyeZ: f32) -> f32 {
+  return 0.35 * major + pixelWorldAt(eyeZ) + 4.0 * depthQuantum();
 }
 `;
 
@@ -250,30 +278,36 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   out.index = 0u;
   let m = mflags[s];
   if ((m & ALIVE) == 0u) { return out; }
+  let w = decodePos(pos[s], cap.box);
+  let eyeZ = dot(w - cap.origin, cap.dir);
+  if (cap.projection != 0u && eyeZ <= cap.near * 0.5) { return out; }
+  let viewRay = rayDirAt(w);
   let normalOk = (m & NORMAL_OK) != 0u;
   let n = decodeNormal(nrm[s]);
-  if (normalOk && dot(n, cap.dir) > 0.2) { return out; }
-  let w = decodePos(pos[s], cap.box);
+  if (normalOk && dot(n, viewRay) > 0.2) { return out; }
   let radius = unpack2x16float(rc[s]).x;
+  let minR = minDiscRadiusAt(eyeZ);
   var t1 = cap.right;
   var t2 = cap.up;
-  var radii = vec2f(max(radius * stretchOf(m), minDiscRadius()));
+  var radii = vec2f(max(radius * stretchOf(m), minR));
   var facing = 1.0;
   if (normalOk) {
     let axes = discAxes(n, m);
     t1 = axes.t1;
     t2 = axes.t2;
-    radii.y = max(radius, minDiscRadius());
-    facing = max(-dot(n, cap.dir), 0.15);
+    radii.y = max(radius, minR);
+    facing = max(-dot(n, viewRay), 0.15);
   }
   let corner = CORNERS[vi];
-  let f = toFrame(w + t1 * corner.x * radii.x + t2 * corner.y * radii.y);
+  let qWorld = w + t1 * corner.x * radii.x + t2 * corner.y * radii.y;
+  let f = toFrame(qWorld);
+  if (cap.projection != 0u && f.z < -0.5) { return out; }
   let q = frameToRaster(f.xy);
   out.pos = vec4f(q.x / cap.imageSize.x * 2.0 - 1.0, 1.0 - q.y / cap.imageSize.y * 2.0, 0.5, 1.0);
   out.index = s + 1u;
   out.uv = corner;
   out.depth = f.z;
-  out.tolerance = planeTolerance(radii.x) / facing / cap.range;
+  out.tolerance = planeToleranceAt(radii.x, eyeZ) / facing / cap.range;
   return out;
 }
 
@@ -447,8 +481,10 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   let d = depthAt(p);
   if (d == NO_DEPTH) { return; }
   let P = unproject(vec2u(p), d);
+  let eyeZ = eyeZFromDepth(d);
+  let viewRay = rayDirAt(P);
 
-  let f = pixelWorld();
+  let f = pixelWorldAt(eyeZ);
   let stp = i32(max(cap.stride, 1u));
   let pitch = f * f32(stp);
   let limit = 4.0 * pitch + 3.0 * depthQuantum();
@@ -470,17 +506,17 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     if (txW.ok) { tx = txW; }
     if (tyW.ok) { ty = tyW; }
   }
-  var n = -cap.dir;
+  var n = -viewRay;
   var normalOk = false;
   if (tx.ok && ty.ok) {
     let c = cross(tx.t, ty.t);
     if (dot(c, c) > 0.0) {
       n = normalize(c);
-      if (dot(n, cap.dir) > 0.0) { n = -n; }
+      if (dot(n, viewRay) > 0.0) { n = -n; }
       normalOk = true;
     }
   }
-  let facing = max(-dot(n, cap.dir), 0.0);
+  let facing = max(-dot(n, viewRay), 0.0);
   // Antialiasing and JPEG ringing blend the colour of samples within a couple
   // of pixels of the background or a depth step with whatever lies beyond.
   var rim = !smoothAxis(l, r, limit, steep) || !smoothAxis(u, b, limit, steep);
@@ -518,15 +554,15 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
         d00u == NO_DEPTH || d10u == NO_DEPTH || d01u == NO_DEPTH ||
         d11u == NO_DEPTH || dc == NO_DEPTH
       ) { continue; }
-      let d00 = f32(d00u) / 65535.0 * cap.range;
-      let d10 = f32(d10u) / 65535.0 * cap.range;
-      let d01 = f32(d01u) / 65535.0 * cap.range;
-      let d11 = f32(d11u) / 65535.0 * cap.range;
+      let d00 = eyeZFromDepth(d00u);
+      let d10 = eyeZFromDepth(d10u);
+      let d01 = eyeZFromDepth(d01u);
+      let d11 = eyeZFromDepth(d11u);
       let slope = vec2f(d10 - d00 + d11 - d01, d01 - d00 + d11 - d10) / (2.0 * f32(e) * f);
       if (dot(slope, slope) > 10.0) { continue; }
       let tc = f32(s / 2 * stp) / f32(e);
       let mid = mix(mix(d00, d10, tc), mix(d01, d11, tc), tc);
-      if (abs(mid - f32(dc) / 65535.0 * cap.range) > tol) { continue; }
+      if (abs(mid - eyeZFromDepth(dc)) > tol) { continue; }
       let t = vec2f(p - o) / f32(e);
       if (abs(mix(mix(d00, d10, t.x), mix(d01, d11, t.x), t.y) - own) > tol) { continue; }
       if (viewPixels(unproject(vec2u(c), dc), pitch) < f32(s)) { continue; }
@@ -544,7 +580,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
         let bc = cross(bx, by);
         if (dot(bc, bc) > 0.0) {
           var bn = normalize(bc);
-          if (dot(bn, cap.dir) > 0.0) { bn = -bn; }
+          if (dot(bn, rayDirAt(blockCenter)) > 0.0) { bn = -bn; }
           blockNormal = bn;
           blockNormalOk = true;
         }
@@ -560,7 +596,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   if (normalOk) {
     // Use the stored (quantised) normal so the ONB hemisphere matches rendering.
     let nStored = decodeNormal(nEnc);
-    let along = cap.dir - nStored * dot(cap.dir, nStored);
+    let along = viewRay - nStored * dot(viewRay, nStored);
     if (dot(along, along) > 1e-8) {
       let basis = tangentBasis(nStored);
       var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
@@ -569,6 +605,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
+  let minR = minDiscRadiusAt(eyeZ);
   var best = NONE;
   var bestDz = 1e30;
   for (var dy = -1; dy <= 1; dy++) {
@@ -583,15 +620,15 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       // The sample belongs to a surfel when it lies inside the surfel's disc.
       let off = P - decodePos(pos[s], cap.box);
       let rs = unpack2x16float(rc[s]).x;
-      let major = max(rs * stretchOf(m), minDiscRadius());
+      let major = max(rs * stretchOf(m), minR);
       var inDisc = dot(off, off) / (major * major);
       if ((m & NORMAL_OK) != 0u) {
         let ns = decodeNormal(nrm[s]);
         if (normalOk && dot(n, ns) < 0.5) { continue; }
-        if (abs(dot(off, ns)) > planeTolerance(major)) { continue; }
+        if (abs(dot(off, ns)) > planeToleranceAt(major, eyeZ)) { continue; }
         let axes = discAxes(ns, m);
         let a = dot(off, axes.t1) / major;
-        let b = dot(off, axes.t2) / max(rs, minDiscRadius());
+        let b = dot(off, axes.t2) / max(rs, minR);
         inDisc = a * a + b * b;
       }
       if (inDisc > 1.0) { continue; }
@@ -621,7 +658,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
         let reach = f * f32(ring);
         let same = select(
           abs(dot(Q - P, cap.dir)) < 4.0 * reach + 3.0 * depthQuantum(),
-          abs(dot(Q - P, n)) < planeTolerance(reach),
+          abs(dot(Q - P, n)) < planeToleranceAt(reach, eyeZ),
           normalOk,
         );
         if (!same) { continue; }
@@ -648,7 +685,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
         if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
         let dq = depthAt(q);
         if (dq == NO_DEPTH) { continue; }
-        if (abs(dot(unproject(vec2u(q), dq) - blockCenter, blockNormal)) > planeTolerance(pitch * f32(coarsen))) { continue; }
+        if (abs(dot(unproject(vec2u(q), dq) - blockCenter, blockNormal)) > planeToleranceAt(pitch * f32(coarsen), eyeZ)) { continue; }
         sum += textureLoad(colorTex, vec2i(vec2f(q) * toColour), 0).rgb;
         count += 1.0;
       }
@@ -745,9 +782,10 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
         insertNEnc = encodeNormal(blockNormal);
         insertNormalOk = true;
         let nStored = decodeNormal(insertNEnc);
-        let bFacing = max(-dot(nStored, cap.dir), 0.0);
+        let bRay = rayDirAt(blockCenter);
+        let bFacing = max(-dot(nStored, bRay), 0.0);
         insertConf = select(1.0, 0.3, rim) * clamp(bFacing * 1.5, 0.2, 1.0);
-        let along = cap.dir - nStored * dot(cap.dir, nStored);
+        let along = bRay - nStored * dot(bRay, nStored);
         if (dot(along, along) > 1e-8) {
           let basis = tangentBasis(nStored);
           var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
@@ -833,10 +871,12 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
   let lo = cap.rectOrigin - 2.0;
   let hi = cap.rectOrigin + cap.rectSize + 2.0;
   let v = unpack2x16float(rc[s]);
+  let eyeZ = dot(w - cap.origin, cap.dir);
+  let pf = pixelWorldAt(eyeZ);
   // A capture much coarser than a surfel can miss sub-pixel features at
   // silhouettes and smooth over fine geometry normals; skip silhouette and
   // normal-disagreement carving when capture pixel size > 2x surfel radius.
-  let coarseCapture = pixelWorld() > 2.0 * v.x;
+  let coarseCapture = pf > 2.0 * v.x;
   if (f.x < lo.x || f.y < lo.y || f.x > hi.x || f.y > hi.y) {
     if (!coarseCapture) { kill(s); }
     return;
@@ -858,7 +898,7 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   if (valid < 4u) { return; }
-  let tol = max(2.0 * v.x * stretchOf(m), 3.0 * pixelWorld()) + 4.0 * depthQuantum();
+  let tol = max(2.0 * v.x * stretchOf(m), 3.0 * pf) + 4.0 * depthQuantum();
   if (f.z * cap.range < nearest - tol || (!coarseCapture && crossesSurface(s, m, w, f, v.x))) {
     let c = v.y - 0.4;
     if (c <= 0.0) {
@@ -880,7 +920,8 @@ fn crossesSurface(s: u32, m: u32, w: vec3f, f: vec3f, radius: f32) -> bool {
   let d = depthAt(q);
   if (d == NO_DEPTH) { return false; }
   let P = unproject(vec2u(q), d);
-  let pf = pixelWorld();
+  let viewRay = rayDirAt(P);
+  let pf = pixelWorldAt(eyeZFromDepth(d));
   let k = normalKernelStep(pf);
   let npf = pf * f32(k);
   let limit = 4.0 * npf + 3.0 * depthQuantum();
@@ -893,8 +934,8 @@ fn crossesSurface(s: u32, m: u32, w: vec3f, f: vec3f, radius: f32) -> bool {
   let c = cross(tangent(l, r, P, limit, steep).t, tangent(u, b, P, limit, steep).t);
   if (dot(c, c) <= 0.0) { return false; }
   var observed = normalize(c);
-  if (dot(observed, cap.dir) > 0.0) { observed = -observed; }
-  if (-dot(observed, cap.dir) < 0.3) { return false; }
+  if (dot(observed, viewRay) > 0.0) { observed = -observed; }
+  if (-dot(observed, viewRay) < 0.3) { return false; }
   if (abs(dot(w - P, observed)) > max(radius, 2.0 * pf) + 4.0 * depthQuantum()) { return false; }
   let agree = dot(decodeNormal(nrm[s]), observed);
   return agree < 0.7 && agree > -0.5;
