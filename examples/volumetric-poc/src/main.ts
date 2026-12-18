@@ -6,6 +6,7 @@ import { defineCustomElements } from '@vertexvis/viewer/loader';
 import {
   type Capture,
   CaptureClient,
+  isStartupFrameReady,
   type ReferenceImage,
   sceneContentKey,
 } from './captures';
@@ -382,6 +383,9 @@ function ingestCapture(capture: Capture, view: UserCamera): void {
     flush('scene content changed', capture);
   } else if (cloud.box != null && !boxContains(cloud.box, capture.bounds)) {
     state.bounds = capture.bounds;
+    if (!state.controller.hasInteracted) {
+      state.controller.fit(capture.bounds, aspect());
+    }
     flush('scene grew beyond the quantisation box', capture);
   }
   state.latencyEma =
@@ -840,10 +844,17 @@ async function start(): Promise<void> {
   client.onUnsolicited = handleUnsolicited;
   state.client = client;
 
+  let firstFrameAt: number | undefined;
   viewer.addEventListener('frameReceived', (event) => {
     const frame = (event as CustomEvent<ReceivedFrame>).detail;
     client.ingest(frame);
-    if (!state.ready) begin(frame);
+    if (!state.ready) {
+      const now = performance.now();
+      if (firstFrameAt == null) firstFrameAt = now;
+      if (isStartupFrameReady(frame, now - firstFrameAt)) {
+        begin(frame);
+      }
+    }
   });
 
   try {
@@ -892,9 +903,12 @@ function begin(frame: ReceivedFrame): void {
     state.controller.worldUp,
     dir,
   );
-  // The session's first frame is already the view the user starts with.
+  // The session's first frame is already the view the user starts with, unless
+  // it is a degenerate 1×1 placeholder from progressive start-up.
   const view = state.controller.camera;
-  const first = state.client?.adopt(frame, 'view');
+  const { width: rectW, height: rectH } = frame.image.imageAttr.imageRect;
+  const first =
+    rectW > 1 && rectH > 1 ? state.client?.adopt(frame, 'view') : undefined;
   if (first != null && view != null) {
     first.then(
       (capture) => ingestCapture(capture, view),
@@ -921,8 +935,10 @@ Object.assign(window, {
     setMode: (mode: ViewMode) => {
       state.mode = mode;
     },
-    setCamera: (camera: UserCamera | CaptureCameras) =>
-      state.controller.set('view' in camera ? camera.view : camera),
+    setCamera: (camera: UserCamera | CaptureCameras) => {
+      state.controller.hasInteracted = true;
+      state.controller.set('view' in camera ? camera.view : camera);
+    },
     setBackground: (rgb: [number, number, number]) => {
       BACKGROUND = rgb;
     },

@@ -97,6 +97,23 @@ interface Pending {
 }
 
 /**
+ * During initial stream load the server can emit 1×1 partial frames while
+ * scene geometry is still loading, with incomplete bounding boxes. Wait for
+ * the first non-partial frame (or a geometry-bearing frame after a short grace
+ * window) before locking the quantisation box and fitting the user's camera.
+ */
+export function isStartupFrameReady(
+  frame: ReceivedFrame,
+  elapsedSinceFirstMs: number,
+  graceMs = 3000,
+): boolean {
+  if (!frame.partialFrame) return true;
+  const { width, height } = frame.image.imageAttr.imageRect;
+  if (width > 16 && height > 16 && elapsedSinceFirstMs >= 500) return true;
+  return elapsedSinceFirstMs >= graceMs;
+}
+
+/**
  * Stable key for non-camera scene content. Excludes the volatile
  * `sceneViewSummary` (whose visible count flips at start-up) and rounds bounds
  * relative to scene extent so sub-millimetre float jitter does not trigger

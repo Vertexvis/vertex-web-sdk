@@ -29,6 +29,8 @@ export class UserCameraController {
   public camera?: UserCamera;
   public motion?: AutoMotion;
   public worldUp: Vec3 = { x: 0, y: 1, z: 0 };
+  /** True once the user (or script) moves the camera away from the initial fit. */
+  public hasInteracted = false;
 
   private history: Sample[] = [];
   private dragging?: { x: number; y: number; pan: boolean };
@@ -82,6 +84,7 @@ export class UserCameraController {
 
   public setMotion(motion: AutoMotion | undefined): void {
     this.motion = motion;
+    if (motion != null) this.hasInteracted = true;
     this.motionStartedAt = performance.now();
     this.swingBase = this.camera;
   }
@@ -168,6 +171,7 @@ export class UserCameraController {
 
   private readonly handleDown = (e: PointerEvent): void => {
     if (this.camera == null) return;
+    this.hasInteracted = true;
     this.element.setPointerCapture(e.pointerId);
     this.dragging = {
       x: e.clientX,
@@ -235,6 +239,7 @@ export class UserCameraController {
   private readonly handleWheel = (e: WheelEvent): void => {
     const camera = this.camera;
     if (camera == null) return;
+    this.hasInteracted = true;
     e.preventDefault();
     const offset = v3.sub(camera.position, camera.lookAt);
     const scale = Math.exp(e.deltaY * 0.0015);
