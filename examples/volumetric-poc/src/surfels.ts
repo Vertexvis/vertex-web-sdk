@@ -470,7 +470,7 @@ export class SurfelCloud {
         ],
       });
     this.levelLayouts = {
-      nearest: levelLayout([1, 2, 5, 7]),
+      nearest: levelLayout([1, 2, 4, 5, 7]),
       visibility: levelLayout([1, 2, 4, 5, 7, 14]),
       gather: levelLayout([1, 2, 3, 4, 5, 6, 7]),
       emit: levelLayout([7, 8, 9, 10, 11, 12, 13]),
@@ -835,6 +835,7 @@ export class SurfelCloud {
         0: u,
         1: this.pos,
         2: this.nrm,
+        4: this.rc,
         5: this.flags,
         7: acc,
       }),

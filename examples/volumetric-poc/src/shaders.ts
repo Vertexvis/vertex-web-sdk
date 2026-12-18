@@ -954,7 +954,7 @@ fn evictRank(s: u32, m: u32) -> u32 {
     if (params.protectView != 0u && onScreen(s, m)) { return 2u; }
     return 2u + min(age, 6u);
   }
-  return 3u + min(age, RANKS - 4u);
+  return 9u + min(age, RANKS - 10u);
 }
 
 // Inside the user's frustum and facing the eye as the display draws it.
@@ -1290,9 +1290,30 @@ fn nearest(@builtin(global_invocation_id) gid: vec3u) {
   let q = project(w);
   let i = pixelIndex(q);
   if (i == NONE) { return; }
-  // Positive floats order as their bits do; inverted, so 0 is "none" and
-  // the largest value the nearest.
-  atomicMax(&acc[nearestWord(i)], 0xFFFFFFFFu - bitcast<u32>(q.z));
+  // Splat the surfel's screen-space disc footprint (capped to 5 px) so
+  // foreground surfaces seal against occluded back-side surfels poking through
+  // 1-pixel centre gaps during visibility/eviction and LOD gathering.
+  let depthKey = 0xFFFFFFFFu - bitcast<u32>(q.z);
+  let rWorld = unpack2x16float(rc[s]).x * stretchOf(m) * 1.25;
+  let rPx = i32(clamp(round(rWorld / max(q.z * lv.pixelAngle, 1e-6)), 0.0, 5.0));
+  if (rPx == 0) {
+    atomicMax(&acc[nearestWord(i)], depthKey);
+    return;
+  }
+  let cx = i32(q.x);
+  let cy = i32(q.y);
+  let r2 = rPx * rPx + rPx;
+  for (var dy = -rPx; dy <= rPx; dy++) {
+    let py = cy + dy;
+    if (py < 0 || py >= i32(lv.height)) { continue; }
+    let row = u32(py) * lv.width;
+    for (var dx = -rPx; dx <= rPx; dx++) {
+      if (dx * dx + dy * dy > r2) { continue; }
+      let px = cx + dx;
+      if (px < 0 || px >= i32(lv.width)) { continue; }
+      atomicMax(&acc[nearestWord(row + u32(px))], depthKey);
+    }
+  }
 }
 
 // Within this of the nearest centre in its pixel, a surfel lies on the
