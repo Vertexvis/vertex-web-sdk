@@ -2695,7 +2695,7 @@ __metadata:
     "@vitest/coverage-v8": "npm:5.1.2"
     eslint: "npm:^10.17.0"
     long: "npm:^5.3.2"
-    protobufjs: "npm:^7.6.6"
+    protobufjs: "npm:^8.8.1"
     rollup: "npm:^4.71.1"
     tslib: "npm:^2.9.1"
     typescript: "npm:^6.0.3"
@@ -2809,7 +2809,7 @@ __metadata:
     jsonwebtoken: "npm:^9.0.3"
     jwt-decode: "npm:^4.0.0"
     long: "npm:^5.3.2"
-    protobufjs: "npm:^7.6.6"
+    protobufjs: "npm:^8.8.1"
     regl: "npm:^2.1.1"
     regl-shape: "npm:^1.1.0"
     resize-observer: "npm:^1.0.4"
@@ -6498,6 +6498,15 @@ __metadata:
     "@types/node": "npm:>=13.7.0"
     long: "npm:^5.3.2"
   checksum: 10c0/6c0dc6d4a2801825e39417bc116297d5261c0cf28892a5e28adafc13432331c0cb75603bbe50ad6f2715f3b0a9ce2896591ad6b51fdc8eae2d05b9ac2e4a8ec1
+  languageName: node
+  linkType: hard
+
+"protobufjs@npm:^8.8.1":
+  version: 8.8.1
+  resolution: "protobufjs@npm:8.8.1"
+  dependencies:
+    long: "npm:^5.3.2"
+  checksum: 10c0/6d0bbbc7d8f9e2bd559fc7c360184062133f010e9f85257d9cb1f0671b3d73f153956b5678a88e95420023efc6be8646e41f0fb664909add6ec3ee8f38dfe294
   languageName: node
   linkType: hard
 
