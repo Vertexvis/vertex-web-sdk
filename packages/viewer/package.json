@@ -119,7 +119,7 @@
     "rollup": "^4.71.1",
     "ts-toolbelt": "^9.6.0",
     "typedoc": "^0.28.20",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
 }
