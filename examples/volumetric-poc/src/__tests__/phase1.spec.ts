@@ -1,7 +1,12 @@
 import type { ReceivedFrame } from '@vertexvis/viewer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { type Capture, CaptureClient, type CaptureRequest } from '../captures';
+import {
+  type Capture,
+  CaptureClient,
+  type CaptureRequest,
+  sceneContentKey,
+} from '../captures';
 import { type Box3, v3, type Vec3 } from '../math';
 import { analyse, CapturePlanner } from '../planner';
 import { defaultTuning } from '../surfels';
@@ -100,7 +105,7 @@ describe('volumetric-poc Phase 1 fixes', () => {
         halfH,
         range: 4,
         bounds: unitBounds,
-        sceneChanged: false,
+        contentKey: 'unit',
         sentAt: 0,
         receivedAt: 1,
         colorBytes: 0,
@@ -462,7 +467,18 @@ describe('volumetric-poc Phase 1 fixes', () => {
         expect(typeof result).toBe('object');
         const cap = result as Capture;
         expect(cap.sequence).toBe(3);
-        expect(cap.sceneChanged).toBe(true);
+        expect(cap.contentKey).toBe(
+          sceneContentKey(
+            mockFrame({
+              correlationIds: [],
+              temporalRefinementCorrelationId: 'tr-1',
+              partialFrame: false,
+              depthBufferBytes: sharedDepth,
+              hasChanged: true,
+              sequenceNumber: 3,
+            }),
+          ),
+        );
 
         // Second request with ONLY stale depth from the previous capture still rejects as 'no-depth'
         const promise2 = client.request(
@@ -502,6 +518,38 @@ describe('volumetric-poc Phase 1 fixes', () => {
           delete (globalThis as unknown as { window?: unknown }).window;
         }
       }
+    });
+
+    it('sceneContentKey ignores volatile summary and sub-mm bounds jitter but catches real scene changes', () => {
+      const makeBoxFrame = (
+        minX: number,
+        visibleCount: number,
+        sectionPlanes: unknown[] = [],
+        modelViewId?: string,
+      ) =>
+        ({
+          scene: {
+            boundingBox: {
+              min: { x: minX, y: -1000, z: -200 },
+              max: { x: 2000, y: 1000, z: 1000 },
+            },
+            crossSection: { sectionPlanes },
+            modelViewId,
+            sceneViewSummary: { visibleSummary: { count: visibleCount } },
+          },
+        }) as unknown as ReceivedFrame;
+
+      const base = sceneContentKey(makeBoxFrame(-2000, 1));
+      // Start-up visible count flip (1 -> 2451) + 0.0001 bounds jitter stay identical
+      expect(sceneContentKey(makeBoxFrame(-2000.0001, 2451))).toBe(base);
+      // Real changes (significant bounds change, section plane, modelViewId) change the key
+      expect(sceneContentKey(makeBoxFrame(-1500, 2451))).not.toBe(base);
+      expect(
+        sceneContentKey(makeBoxFrame(-2000, 2451, [{ normal: [1, 0, 0] }])),
+      ).not.toBe(base);
+      expect(sceneContentKey(makeBoxFrame(-2000, 2451, [], 'mv-1'))).not.toBe(
+        base,
+      );
     });
   });
 });

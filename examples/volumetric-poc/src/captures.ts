@@ -45,7 +45,7 @@ export interface Capture {
   halfH: number;
   range: number;
   bounds: Box3;
-  sceneChanged: boolean;
+  contentKey: string;
   sentAt: number;
   receivedAt: number;
   colorBytes: number;
@@ -94,6 +94,32 @@ interface Pending {
   sentAt: number;
   resolve: (result: Capture | CaptureFailure) => void;
   timer: number;
+}
+
+/**
+ * Stable key for non-camera scene content. Excludes the volatile
+ * `sceneViewSummary` (whose visible count flips at start-up) and rounds bounds
+ * relative to scene extent so sub-millimetre float jitter does not trigger
+ * spurious flushes. Note: `frame.scene.hasChanged` is true on every solicited
+ * `replaceCamera` response, so it is only meaningful on unsolicited frames.
+ */
+export function sceneContentKey(frame: ReceivedFrame): string {
+  const box = frame.scene.boundingBox;
+  const size = v3.sub(box.max, box.min);
+  const step = Math.max(Math.max(size.x, size.y, size.z) * 1e-3, 1e-3);
+  const q = (n: number): number => Math.round(n / step);
+  return JSON.stringify({
+    bounds: [
+      q(box.min.x),
+      q(box.min.y),
+      q(box.min.z),
+      q(box.max.x),
+      q(box.max.y),
+      q(box.max.z),
+    ],
+    crossSection: frame.scene.crossSection,
+    modelView: frame.scene.modelViewId,
+  });
 }
 
 /**
@@ -443,7 +469,7 @@ export class CaptureClient {
       halfH: camera.top,
       range: camera.far - camera.near,
       bounds: frame.scene.boundingBox,
-      sceneChanged: frame.scene.hasChanged,
+      contentKey: sceneContentKey(frame),
       sentAt: pending.sentAt,
       receivedAt,
       colorBytes,
