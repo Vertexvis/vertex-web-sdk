@@ -1,0 +1,157 @@
+html,
+body {
+  background: #10151c;
+  color: #e6ebf2;
+  display: flex;
+  flex-direction: column;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  font-size: 13px;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  width: 100%;
+}
+
+#toolbar {
+  align-items: center;
+  background: #18202b;
+  border-bottom: 1px solid #2a3544;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 8px 12px;
+}
+
+.group {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+}
+
+.group-label {
+  color: #8d9bb0;
+  margin-right: 4px;
+}
+
+.group label:not(.group-label) {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  margin-right: 8px;
+}
+
+button,
+select {
+  background: #232e3d;
+  border: 1px solid #344357;
+  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 10px;
+}
+
+button:hover,
+select:hover {
+  border-color: #5b7396;
+}
+
+button.active {
+  background: #2f6fde;
+  border-color: #2f6fde;
+  color: #fff;
+}
+
+#stage {
+  background: #fff;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  touch-action: none;
+  user-select: none;
+}
+
+/* The viewer only fetches captures; the cloud canvas covers it. */
+#viewer {
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+}
+
+#cloud {
+  display: block;
+  height: 100%;
+  left: 0;
+  position: absolute;
+  top: 0;
+  width: 100%;
+}
+
+#inset-pane {
+  background: #fff;
+  border: 1px solid #2a3544;
+  border-radius: 6px;
+  bottom: 10px;
+  left: 10px;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+  width: min(28vw, 320px);
+}
+
+#inset-pane[hidden] {
+  display: none;
+}
+
+#inset {
+  display: block;
+  width: 100%;
+}
+
+#inset-label {
+  background: rgb(16 21 28 / 78%);
+  padding: 3px 8px;
+}
+
+#hud {
+  background: rgb(16 21 28 / 84%);
+  border-radius: 6px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 60%;
+  padding: 10px 12px;
+  pointer-events: none;
+  position: absolute;
+  right: 10px;
+  top: 10px;
+}
+
+#hud div {
+  display: flex;
+  gap: 10px;
+}
+
+#hud .key {
+  color: #8d9bb0;
+  flex: 0 0 96px;
+}
+
+#message {
+  background: #3a1d22;
+  border: 1px solid #a8434f;
+  border-radius: 6px;
+  left: 50%;
+  max-width: 70%;
+  padding: 14px 18px;
+  position: absolute;
+  top: 40%;
+  transform: translate(-50%, -50%);
+  white-space: pre-wrap;
+}
