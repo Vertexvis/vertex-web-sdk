@@ -81,7 +81,6 @@ interface ViewLevelTargets {
   gather: GPUBindGroup;
   emit: GPUBindGroup;
   display: GPUBindGroup;
-  score: GPUBindGroup;
 }
 
 /** Quantisation box: positions are stored as 21-bit steps from `origin`. */
@@ -869,7 +868,6 @@ export class SurfelCloud {
         13: indirect,
       }),
       display: drawn(this.viewUniform),
-      score: drawn(this.scoreUniform),
     };
     return this.levelTargets;
   }
@@ -1066,10 +1064,6 @@ export class SurfelCloud {
     pass.setPipeline(this.scorePipeline);
     pass.setBindGroup(0, this.scoreBindGroup);
     pass.drawIndirect(this.indirect, 0);
-    if (this.levelBuild !== 0 && this.levelTargets != null) {
-      pass.setBindGroup(0, this.levelTargets.score);
-      pass.drawIndirect(this.levelTargets.indirect, 0);
-    }
     pass.end();
     encoder.copyTextureToBuffer(
       { texture: targets.colour },
@@ -1151,14 +1145,15 @@ export class SurfelCloud {
     u[31] = lit ? 1 : 0;
     f.set([box.origin.x, box.origin.y, box.origin.z, 0], 32);
     f.set([box.cell.x, box.cell.y, box.cell.z, 0], 36);
-    // A score pixel spans many display pixels; a whole one as the minimum disc
-    // would hide every gap smaller than that from the planner.
+    // minPixels is expressed in display pixels (targetPixelAngle), so scoring
+    // keeps sub-pixel precision without inflating surfels to score-buffer pixels.
     const t =
       target === this.scoreUniform
         ? { ...defaultTuning, minPixels: 0.5 }
         : this.tuning;
     f.set([t.radiusScale, t.billboard ? 1 : 0, t.cull, t.minPixels], 40);
-    u[44] = this.levelBuild;
+    // Scoring always reads the live cloud rather than the 0.5 s-lagged view level.
+    u[44] = target === this.scoreUniform ? 0 : this.levelBuild;
     this.device.queue.writeBuffer(target, 0, data);
   }
 

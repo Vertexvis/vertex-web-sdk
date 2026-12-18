@@ -1097,7 +1097,9 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   let oriented = normalOk && view.tune.y == 0.0;
   if (oriented && dot(n, v) < view.tune.z) { return out; }
   let rcv = unpack2x16float(rc[s]);
-  let minRadius = view.tune.w * view.pixelAngle * dist;
+  // Express minimum radius in display pixels (targetPixelAngle) so low-res
+  // scoring renders do not bloat surfels and hide near-viewer holes.
+  let minRadius = view.tune.w * view.targetPixelAngle * dist;
   let major = max(rcv.x * stretchOf(m) * view.tune.x, minRadius);
 
   var t1 = view.camRight;
