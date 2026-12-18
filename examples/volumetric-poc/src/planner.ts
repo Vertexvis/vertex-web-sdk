@@ -1,5 +1,12 @@
 import type { Capture, CaptureRequest } from './captures';
-import { type Box3, perpendicular, sphereOf, v3, type Vec3 } from './math';
+import {
+  type Box3,
+  percentile,
+  perpendicular,
+  sphereOf,
+  v3,
+  type Vec3,
+} from './math';
 import type { Score } from './surfels';
 import { orthogonalUp, type UserCamera } from './userCamera';
 
@@ -82,7 +89,10 @@ type Seen = Pick<
   | 'halfW'
   | 'halfH'
   | 'range'
->;
+> & {
+  /** World size of one depth pixel in this capture. */
+  pixelWorld: number;
+};
 
 /** Whether `capture` saw empty space at the world point (x, y, z). */
 function sawEmpty(capture: Seen, x: number, y: number, z: number): boolean {
@@ -106,9 +116,7 @@ function sawEmpty(capture: Seen, x: number, y: number, z: number): boolean {
     return true;
   const d = capture.depth[iy * capture.width + ix];
   if (d === 0xffff) return true;
-  const pixel =
-    ((2 * capture.halfH) / capture.frameHeight) *
-    (rect.height / capture.height);
+  const pixel = capture.pixelWorld;
   const surface = (d / 65535) * capture.range;
   const depth = rx * dir.x + ry * dir.y + rz * dir.z;
   return depth < surface - 2 * pixel - (4 * capture.range) / 65535;
@@ -129,11 +137,17 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
   let covered = 0;
   let holes = 0;
   let coarse = 0;
+  // First 4 are cardinal (used to test whether a pixel is walled in); all 8
+  // are searched to estimate hole depth from the nearest surrounding surface.
   const dirs = [
     [1, 0],
     [-1, 0],
     [0, 1],
     [0, -1],
+    [1, 1],
+    [-1, 1],
+    [1, -1],
+    [-1, -1],
   ];
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -146,28 +160,30 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
         }
         continue;
       }
-      // An empty pixel walled in by surfels on three or four sides is a hole
-      // rather than background.
+      // An empty pixel walled in by surfels on three or four cardinal sides
+      // is a hole rather than background; take min(depth) across 8 directions.
       let sides = 0;
-      let nearDepth = NaN;
+      let nearDepth = Infinity;
       let nearNormal = 0;
-      for (const [dx, dy] of dirs) {
+      for (let dIdx = 0; dIdx < dirs.length; dIdx++) {
+        const [dx, dy] = dirs[dIdx];
         for (let k = 1; k <= HOLE_REACH; k++) {
           const xx = x + dx * k;
           const yy = y + dy * k;
           if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
           const j = yy * w + xx;
           if (isCovered[j] === 1) {
-            sides++;
-            if (Number.isNaN(nearDepth)) {
-              nearDepth = depth[j];
+            if (dIdx < 4) sides++;
+            const dj = depth[j];
+            if (Number.isFinite(dj) && dj > 0 && dj < nearDepth) {
+              nearDepth = dj;
               nearNormal = normal[j];
             }
             break;
           }
         }
       }
-      if (sides >= 3) {
+      if (sides >= 3 && Number.isFinite(nearDepth)) {
         need[i] = 1;
         depth[i] = nearDepth;
         normal[i] = nearNormal;
@@ -263,6 +279,8 @@ export class CapturePlanner {
   private stalled = 0;
   private tried: Tried[] = [];
   private triedFor?: UserCamera;
+  /** Near-surface depth (p10) when `triedFor` was recorded. */
+  private triedNearDepth?: number;
   private refills = 0;
   private lastEmptyRebootstrap = -Infinity;
 
@@ -275,6 +293,7 @@ export class CapturePlanner {
     this.seen = [];
     this.tried = [];
     this.triedFor = undefined;
+    this.triedNearDepth = undefined;
     this.bestNeed = Infinity;
     this.stalled = 0;
     this.refills = 0;
@@ -305,6 +324,9 @@ export class CapturePlanner {
 
   /** Remembers where a fused capture saw empty space. */
   public observe(capture: Capture): void {
+    const pixelWorld =
+      ((2 * capture.halfH) / capture.frameHeight) *
+      (capture.rect.height / capture.height);
     this.seen.push({
       request: capture.request,
       depth: capture.depth,
@@ -320,6 +342,7 @@ export class CapturePlanner {
       halfW: capture.halfW,
       halfH: capture.halfH,
       range: capture.range,
+      pixelWorld,
     });
     if (this.seen.length > MAX_SEEN) {
       // Overviews see the whole scene, so the oldest of the others goes first.
@@ -367,6 +390,8 @@ export class CapturePlanner {
     this.bootstrapQueue.unshift(request);
     this.tried = [{ dir, fovHeight: request.fovHeight }];
     this.triedFor = view;
+    this.triedNearDepth =
+      last != null ? this.nearSurfaceDepth(last) : undefined;
   }
 
   /**
@@ -414,7 +439,7 @@ export class CapturePlanner {
       this.lastReason = 'waiting for score';
       return undefined;
     }
-    this.forgetTriedIfViewChanged(context.view);
+    this.forgetTriedIfViewChanged(context.view, context.analysis);
     this.dismissGaps(context);
 
     const { analysis } = context;
@@ -437,18 +462,19 @@ export class CapturePlanner {
       return undefined;
     }
 
-    // What is left after a few captures that changed nothing is out of a
-    // straight capture's reach, such as surfaces seen edge-on.
+    // What is left after a few straight captures that changed nothing is out of
+    // a straight capture's reach (e.g. grazing surfaces); still allow untried
+    // tilted captures before stopping.
     if (needPixels < 0.9 * this.bestNeed) {
       this.bestNeed = needPixels;
       this.stalled = 0;
-    } else if (this.stalled >= this.options.stallCaptures) {
-      this.lastReason = 'converged (captures stopped helping)';
-      return undefined;
     }
-    const request = this.focusRequest(context);
+    const stalled = this.stalled >= this.options.stallCaptures;
+    const request = this.focusRequest(context, stalled);
     if (request == null) {
-      this.lastReason = 'converged (rest already tried)';
+      this.lastReason = stalled
+        ? 'converged (captures stopped helping)'
+        : 'converged (rest already tried)';
       return undefined;
     }
     this.stalled++;
@@ -460,8 +486,9 @@ export class CapturePlanner {
   /**
    * A hole is an empty pixel walled in by surfels, which is also what a gap
    * between parts looks like. Drops the holes whose view ray every step of
-   * the way lies where some capture saw empty space: no capture can fill
-   * those, and chasing them is what keeps the planner busy.
+   * the way lies where some capture of comparable or finer resolution saw
+   * empty space: no capture can fill those, and chasing them keeps the planner
+   * busy, while coarse overviews cannot falsely dismiss fine close-up holes.
    */
   private dismissGaps(context: PlanContext): void {
     const { analysis, view, aspect } = context;
@@ -472,6 +499,7 @@ export class CapturePlanner {
     const right = v3.normalize(v3.cross(dir, view.up));
     const up = v3.cross(right, dir);
     const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
+    const viewPixelAngle = (2 * tanHalf) / Math.max(context.viewHeight, 1);
     const sphere = sphereOf(context.bounds);
     const toEye = v3.sub(eye, sphere.center);
     const c = v3.dot(toEye, toEye) - sphere.radius * sphere.radius;
@@ -479,6 +507,17 @@ export class CapturePlanner {
       for (let x = 0; x < w; x++) {
         const i = y * w + x;
         if (analysis.need[i] !== 1) continue;
+        const holeDepth = analysis.depth[i];
+        if (!Number.isFinite(holeDepth) || holeDepth <= 0) continue;
+        const maxPixel = 2 * viewPixelAngle * holeDepth;
+        let latest = -1;
+        for (let s = this.seen.length - 1; s >= 0; s--) {
+          if (this.seen[s].pixelWorld <= maxPixel) {
+            latest = s;
+            break;
+          }
+        }
+        if (latest < 0) continue;
         const ray = v3.normalize(
           v3.add(
             dir,
@@ -494,7 +533,6 @@ export class CapturePlanner {
         if (disc > 0 && -b + Math.sqrt(disc) > 0) {
           const t0 = Math.max(-b - Math.sqrt(disc), 0);
           const step = (-b + Math.sqrt(disc) - t0) / GAP_STEPS;
-          let latest = this.seen.length - 1;
           for (let k = 0; k <= GAP_STEPS && gap; k++) {
             const t = t0 + k * step;
             const px = eye.x + ray.x * t;
@@ -503,7 +541,11 @@ export class CapturePlanner {
             // The capture that cleared the last step usually clears this one.
             gap = sawEmpty(this.seen[latest], px, py, pz);
             for (let s = this.seen.length - 1; s >= 0 && !gap; s--) {
-              if (s !== latest && sawEmpty(this.seen[s], px, py, pz)) {
+              if (
+                s !== latest &&
+                this.seen[s].pixelWorld <= maxPixel &&
+                sawEmpty(this.seen[s], px, py, pz)
+              ) {
                 gap = true;
                 latest = s;
               }
@@ -522,31 +564,48 @@ export class CapturePlanner {
       Math.max(analysis.covered + analysis.holes, 1);
   }
 
-  private forgetTriedIfViewChanged(view: UserCamera): void {
+  private nearSurfaceDepth(analysis: Analysis): number | undefined {
+    const depths: number[] = [];
+    for (let i = 0; i < analysis.depth.length; i++) {
+      const d = analysis.depth[i];
+      if (Number.isFinite(d) && d > 0) depths.push(d);
+    }
+    return depths.length > 0 ? percentile(depths, 0.1) : undefined;
+  }
+
+  private forgetTriedIfViewChanged(view: UserCamera, analysis: Analysis): void {
     const last = this.triedFor;
+    const p10 = this.nearSurfaceDepth(analysis);
     if (last != null) {
       const d0 = v3.normalize(v3.sub(last.lookAt, last.position));
       const d1 = v3.normalize(v3.sub(view.lookAt, view.position));
       const dist0 = v3.dist(last.position, last.lookAt);
       const dist1 = v3.dist(view.position, view.lookAt);
-      const moved =
-        v3.dist(last.position, view.position) / Math.max(dist0, 1e-9);
+      const refDepth = Math.max(this.triedNearDepth ?? p10 ?? dist0, 1e-9);
+      const moved = v3.dist(last.position, view.position) / refDepth;
       if (
         v3.dot(d0, d1) > Math.cos((2 * Math.PI) / 180) &&
-        Math.abs(Math.log(dist1 / dist0)) < 0.1 &&
+        Math.abs(Math.log(dist1 / Math.max(dist0, 1e-9))) < 0.1 &&
         moved < 0.03
       ) {
+        if (this.triedNearDepth == null && p10 != null) {
+          this.triedNearDepth = p10;
+        }
         return;
       }
     }
     this.tried = [];
     this.triedFor = view;
+    this.triedNearDepth = p10;
     this.bestNeed = Infinity;
     this.stalled = 0;
     this.refills = 0;
   }
 
-  private focusRequest(context: PlanContext): CaptureRequest | undefined {
+  private focusRequest(
+    context: PlanContext,
+    tiltedOnly = false,
+  ): CaptureRequest | undefined {
     const { analysis, view, aspect } = context;
     const { width: w, height: h } = analysis;
 
@@ -616,7 +675,6 @@ export class CapturePlanner {
       if (pixels.length === 0) continue;
       pixels.sort((a, b) => a.depth - b.depth);
       const windowPixels = pixels;
-      let straight: CaptureRequest | undefined;
 
       // A capture matched to the median depth leaves nearer surfaces coarse.
       // When that capture has been tried, aim one matched to the nearer half.
@@ -666,17 +724,20 @@ export class CapturePlanner {
           fovHeight,
           stride: 1,
         };
-        if (level === 0) straight = request;
+        if (level === 0) {
+          if (!tiltedOnly && !isSeen(captureDir, fovHeight)) return request;
+          // Once the median straight capture has been tried, attempt tilt
+          // recovery on grazing windows before spending more straight captures
+          // (and before stallCaptures stops planning).
+          const tilted = this.tilt(request, windowPixels, analysis);
+          if (tilted != null && !isSeen(tilted.dir, tilted.fovHeight)) {
+            return tilted;
+          }
+          if (tiltedOnly) break;
+          continue;
+        }
         if (isSeen(captureDir, fovHeight)) continue;
         return request;
-      }
-
-      const tilted =
-        straight != null
-          ? this.tilt(straight, windowPixels, analysis)
-          : undefined;
-      if (tilted != null && !isSeen(tilted.dir, tilted.fovHeight)) {
-        return tilted;
       }
     }
     return undefined;

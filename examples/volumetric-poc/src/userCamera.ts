@@ -143,11 +143,17 @@ export class UserCameraController {
     const rotated = v3.len(axisRaw) > 1e-9 ? v3.rotate(n1, axis, turn) : n1;
     const up =
       v3.len(axisRaw) > 1e-9 ? v3.rotate(current.up, axis, turn) : current.up;
-    const distance = l1 * Math.pow(l1 / Math.max(l0, 1e-9), k);
-    const lookAt = v3.add(
-      current.lookAt,
-      v3.scale(v3.sub(current.lookAt, past.camera.lookAt), k),
+    // Clamp zoom and pan prediction so rapid wheel/pan bursts cannot overshoot.
+    const zoomFactor = Math.min(
+      2,
+      Math.max(0.5, Math.pow(l1 / Math.max(l0, 1e-9), k)),
     );
+    const distance = l1 * zoomFactor;
+    const rawPan = v3.scale(v3.sub(current.lookAt, past.camera.lookAt), k);
+    const maxPan = Math.max(l1, 1e-6) * 0.5;
+    const panLen = v3.len(rawPan);
+    const pan = panLen > maxPan ? v3.scale(rawPan, maxPan / panLen) : rawPan;
+    const lookAt = v3.add(current.lookAt, pan);
     return {
       position: v3.add(lookAt, v3.scale(rotated, distance)),
       lookAt,
