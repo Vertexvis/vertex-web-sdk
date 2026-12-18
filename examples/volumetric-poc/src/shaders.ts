@@ -81,12 +81,15 @@ struct Basis {
   t2: vec3f,
 }
 
+// Duff et al. 2017 branchless orthonormal basis (avoids the |n.x| > 0.9 jump).
 fn tangentBasis(n: vec3f) -> Basis {
-  let a = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9);
-  var b: Basis;
-  b.t1 = normalize(cross(n, a));
-  b.t2 = cross(n, b.t1);
-  return b;
+  let s = select(-1.0, 1.0, n.z >= 0.0);
+  let a = -1.0 / (s + n.z);
+  let b = n.x * n.y * a;
+  var basis: Basis;
+  basis.t1 = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+  basis.t2 = vec3f(b, s + n.y * n.y * a, -n.y);
+  return basis;
 }
 
 fn encodeShape(angle: f32, stretch: f32) -> u32 {
@@ -504,11 +507,14 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   // Samples are pitch apart across the slope and pitch / facing along it.
   // Rim samples stretch less so that their unreliable colour spreads less.
   let rNew = 0.71 * pitch * f32(coarsen);
+  let nEnc = encodeNormal(n);
   var shape = 0u;
   if (normalOk) {
-    let along = cap.dir - n * dot(cap.dir, n);
+    // Use the stored (quantised) normal so the ONB hemisphere matches rendering.
+    let nStored = decodeNormal(nEnc);
+    let along = cap.dir - nStored * dot(cap.dir, nStored);
     if (dot(along, along) > 1e-8) {
-      let basis = tangentBasis(n);
+      let basis = tangentBasis(nStored);
       var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
       if (angle < 0.0) { angle += PI; }
       shape = encodeShape(angle, min(1.0 / max(facing, 0.15), select(MAX_STRETCH, 2.0, rim)));
@@ -633,10 +639,33 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       if (normalOk) {
         // Average normals across views; a single view's estimate is noisy.
         if ((cur & NORMAL_OK) != 0u) {
+          let nOld = decodeNormal(nrm[best]);
           let w = 0.5 * conf / (old.y + 0.5 * conf);
-          nrm[best] = encodeNormal(normalize(mix(decodeNormal(nrm[best]), n, w)));
+          let encNew = encodeNormal(normalize(mix(nOld, n, w)));
+          nrm[best] = encNew;
+          // Re-encode the ellipse major axis into the updated normal's tangent
+          // basis so normal averaging (or crossing the ONB seam) cannot rotate it.
+          let oldStretch = stretchOf(cur);
+          if (oldStretch > 1.0) {
+            let nStored = decodeNormal(encNew);
+            let oldMajor = discAxes(nOld, cur).t1;
+            let proj = oldMajor - nStored * dot(oldMajor, nStored);
+            if (dot(proj, proj) > 1e-8) {
+              let newBasis = tangentBasis(nStored);
+              var newAngle = atan2(dot(proj, newBasis.t2), dot(proj, newBasis.t1));
+              if (newAngle < 0.0) { newAngle += PI; }
+              let newShape = encodeShape(newAngle, oldStretch);
+              var fCur = atomicLoad(&mflags[best]);
+              loop {
+                let fNext = (fCur & ~SHAPE_MASK) | newShape;
+                let res = atomicCompareExchangeWeak(&mflags[best], fCur, fNext);
+                if (res.exchanged) { break; }
+                fCur = res.old_value;
+              }
+            }
+          }
         } else {
-          nrm[best] = encodeNormal(n);
+          nrm[best] = nEnc;
           atomicOr(&mflags[best], NORMAL_OK);
         }
       }
@@ -665,7 +694,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   pos[slot] = encodePos(P, cap.box);
-  nrm[slot] = encodeNormal(n);
+  nrm[slot] = nEnc;
   col[slot] = pack4x8unorm(vec4f(colour, quality));
   rc[slot] = pack2x16float(vec2f(rNew, conf));
   atomicStore(
@@ -971,12 +1000,9 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   var t2 = view.camUp;
   var radii = vec2f(major);
   if (oriented) {
-    let basis = tangentBasis(n);
-    let angle = angleOf(m);
-    let c = cos(angle);
-    let sn = sin(angle);
-    t1 = basis.t1 * c + basis.t2 * sn;
-    t2 = basis.t2 * c - basis.t1 * sn;
+    let axes = discAxes(n, m);
+    t1 = axes.t1;
+    t2 = axes.t2;
     radii.y = max(rcv.x * view.tune.x, minRadius);
   }
   let corner = CORNERS[vi];
@@ -1240,11 +1266,13 @@ fn emit(@builtin(global_invocation_id) gid: vec3u) {
   n = select(v, normalize(n), dot(n, n) > 1e-6 && dot(n, v) > 0.0);
   // The disc covers the pixel's footprint: half its diagonal across, and
   // stretched along the slope.
-  let facing = clamp(dot(n, v), 1.0 / MAX_STRETCH, 1.0);
+  let encN = encodeNormal(n);
+  let nStored = decodeNormal(encN);
+  let facing = clamp(dot(nStored, v), 1.0 / MAX_STRETCH, 1.0);
   var angle = 0.0;
-  let along = v - n * dot(n, v);
+  let along = v - nStored * dot(nStored, v);
   if (dot(along, along) > 1e-8) {
-    let basis = tangentBasis(n);
+    let basis = tangentBasis(nStored);
     angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
     if (angle < 0.0) { angle += PI; }
   }
@@ -1256,7 +1284,7 @@ fn emit(@builtin(global_invocation_id) gid: vec3u) {
   let k = atomicAdd(&acc[countWord()], 1u);
   if (k >= lv.maxOut) { return; }
   outPos[k] = encodePos(P, lv.box);
-  outNrm[k] = encodeNormal(n);
+  outNrm[k] = encN;
   outCol[k] = pack4x8unorm(vec4f(colour, 1.0));
   outRc[k] = pack2x16float(vec2f(0.71 * lv.pixelAngle * distance(lv.eye, P), 1.0));
   outFlags[k] = ALIVE | NORMAL_OK | encodeShape(angle, 1.0 / facing);
