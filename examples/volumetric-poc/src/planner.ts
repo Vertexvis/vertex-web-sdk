@@ -1,4 +1,4 @@
-import type { Capture, CaptureRequest } from './captures';
+import type { Capture, CaptureProjection, CaptureRequest } from './captures';
 import {
   type Box3,
   percentile,
@@ -76,6 +76,7 @@ const GAP_STEPS = 384;
 type Seen = Pick<
   Capture,
   | 'request'
+  | 'projection'
   | 'depth'
   | 'width'
   | 'height'
@@ -88,11 +89,49 @@ type Seen = Pick<
   | 'dir'
   | 'halfW'
   | 'halfH'
+  | 'near'
   | 'range'
 > & {
-  /** World size of one depth pixel in this capture. */
-  pixelWorld: number;
+  /** World size of one depth pixel (per unit eye-Z when perspective). */
+  pixelWorldFactor: number;
 };
+
+/** Whether the user's eye should use perspective captures (inside/near bounds or deep frustum). */
+export function shouldUsePerspectiveCapture(
+  eye: Vec3,
+  bounds: Box3,
+  depthSpreadRatio = 1,
+): boolean {
+  const sphere = sphereOf(bounds);
+  if (v3.dist(eye, sphere.center) < sphere.radius * 1.05) return true;
+  const size = v3.sub(bounds.max, bounds.min);
+  const pad = Math.max(size.x, size.y, size.z) * 0.05;
+  if (
+    eye.x >= bounds.min.x - pad &&
+    eye.x <= bounds.max.x + pad &&
+    eye.y >= bounds.min.y - pad &&
+    eye.y <= bounds.max.y + pad &&
+    eye.z >= bounds.min.z - pad &&
+    eye.z <= bounds.max.z + pad
+  ) {
+    return true;
+  }
+  return depthSpreadRatio > 2.2;
+}
+
+function seenPixelWorld(
+  capture: Seen,
+  x: number,
+  y: number,
+  z: number,
+): number {
+  if (capture.projection !== 'perspective') return capture.pixelWorldFactor;
+  const depth =
+    (x - capture.origin.x) * capture.dir.x +
+    (y - capture.origin.y) * capture.dir.y +
+    (z - capture.origin.z) * capture.dir.z;
+  return capture.pixelWorldFactor * Math.max(depth, capture.near, 1e-6);
+}
 
 /** Whether `capture` saw empty space at the world point (x, y, z). */
 function sawEmpty(capture: Seen, x: number, y: number, z: number): boolean {
@@ -100,11 +139,17 @@ function sawEmpty(capture: Seen, x: number, y: number, z: number): boolean {
   const ry = y - capture.origin.y;
   const rz = z - capture.origin.z;
   const { right, up, dir } = capture;
+  const depth = rx * dir.x + ry * dir.y + rz * dir.z;
+  const isPersp = capture.projection === 'perspective';
+  if (isPersp && depth <= capture.near) return false;
+  const scale = isPersp ? depth : 1;
   const fx =
-    (((rx * right.x + ry * right.y + rz * right.z) / capture.halfW + 1) / 2) *
+    (((rx * right.x + ry * right.y + rz * right.z) / (capture.halfW * scale) +
+      1) /
+      2) *
     capture.frameWidth;
   const fy =
-    ((1 - (rx * up.x + ry * up.y + rz * up.z) / capture.halfH) / 2) *
+    ((1 - (rx * up.x + ry * up.y + rz * up.z) / (capture.halfH * scale)) / 2) *
     capture.frameHeight;
   if (fx < 0 || fy < 0 || fx >= capture.frameWidth || fy >= capture.frameHeight)
     return false;
@@ -116,9 +161,8 @@ function sawEmpty(capture: Seen, x: number, y: number, z: number): boolean {
     return true;
   const d = capture.depth[iy * capture.width + ix];
   if (d === 0xffff) return true;
-  const pixel = capture.pixelWorld;
-  const surface = (d / 65535) * capture.range;
-  const depth = rx * dir.x + ry * dir.y + rz * dir.z;
+  const pixel = capture.pixelWorldFactor * scale;
+  const surface = (isPersp ? capture.near : 0) + (d / 65535) * capture.range;
   return depth < surface - 2 * pixel - (4 * capture.range) / 65535;
 }
 
@@ -248,6 +292,7 @@ export function decodeScoreNormal(code: number): Vec3 | undefined {
 }
 
 interface Tried {
+  projection: CaptureProjection;
   dir: Vec3;
   fovHeight: number;
 }
@@ -327,11 +372,12 @@ export class CapturePlanner {
 
   /** Remembers where a fused capture saw empty space. */
   public observe(capture: Capture): void {
-    const pixelWorld =
+    const pixelWorldFactor =
       ((2 * capture.halfH) / capture.frameHeight) *
       (capture.rect.height / capture.height);
     this.seen.push({
       request: capture.request,
+      projection: capture.projection,
       depth: capture.depth,
       width: capture.width,
       height: capture.height,
@@ -344,8 +390,9 @@ export class CapturePlanner {
       dir: capture.dir,
       halfW: capture.halfW,
       halfH: capture.halfH,
+      near: capture.near,
       range: capture.range,
-      pixelWorld,
+      pixelWorldFactor,
     });
     if (this.seen.length > MAX_SEEN) {
       // Overviews see the whole scene, so the oldest of the others goes first.
@@ -379,19 +426,39 @@ export class CapturePlanner {
             sphere.radius * 0.25,
           );
     const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
+    const usePerspective = shouldUsePerspectiveCapture(view.position, bounds);
+    const fovHeight = Math.min(
+      2 * sphere.radius,
+      (2 * tanHalf * depth * captureHeight) / viewHeight,
+    );
+    const capFovY = Math.min(
+      120,
+      Math.max(
+        4,
+        (2 *
+          Math.atan((tanHalf * captureHeight) / Math.max(viewHeight, 1)) *
+          180) /
+          Math.PI,
+      ),
+    );
     const request: CaptureRequest = {
       kind: 'view',
+      projection: usePerspective ? 'perspective' : 'orthographic',
       dir,
       up: orthogonalUp(dir, view.up),
       target: v3.add(view.position, v3.scale(dir, depth)),
-      fovHeight: Math.min(
-        2 * sphere.radius,
-        (2 * tanHalf * depth * captureHeight) / viewHeight,
-      ),
+      fovHeight,
+      ...(usePerspective ? { position: view.position, fovY: capFovY } : {}),
       stride: 1,
     };
     this.bootstrapQueue.unshift(request);
-    this.tried = [{ dir, fovHeight: request.fovHeight }];
+    this.tried = [
+      {
+        projection: request.projection ?? 'orthographic',
+        dir,
+        fovHeight: request.fovHeight,
+      },
+    ];
     this.triedFor = view;
     this.triedNearDepth =
       last != null ? this.nearSurfaceDepth(last) : undefined;
@@ -489,7 +556,11 @@ export class CapturePlanner {
       return undefined;
     }
     this.stalled++;
-    this.tried.push({ dir: request.dir, fovHeight: request.fovHeight });
+    this.tried.push({
+      projection: request.projection ?? 'orthographic',
+      dir: request.dir,
+      fovHeight: request.fovHeight,
+    });
     this.lastReason = `${request.kind} (${(analysis.needFraction * 100).toFixed(1)}% need)`;
     return request;
   }
@@ -521,14 +592,6 @@ export class CapturePlanner {
         const holeDepth = analysis.depth[i];
         if (!Number.isFinite(holeDepth) || holeDepth <= 0) continue;
         const maxPixel = 2 * viewPixelAngle * holeDepth;
-        let latest = -1;
-        for (let s = this.seen.length - 1; s >= 0; s--) {
-          if (this.seen[s].pixelWorld <= maxPixel) {
-            latest = s;
-            break;
-          }
-        }
-        if (latest < 0) continue;
         const ray = v3.normalize(
           v3.add(
             dir,
@@ -538,6 +601,17 @@ export class CapturePlanner {
             ),
           ),
         );
+        const hx = eye.x + ray.x * holeDepth;
+        const hy = eye.y + ray.y * holeDepth;
+        const hz = eye.z + ray.z * holeDepth;
+        let latest = -1;
+        for (let s = this.seen.length - 1; s >= 0; s--) {
+          if (seenPixelWorld(this.seen[s], hx, hy, hz) <= maxPixel) {
+            latest = s;
+            break;
+          }
+        }
+        if (latest < 0) continue;
         const b = v3.dot(toEye, ray);
         const disc = b * b - c;
         let gap = true;
@@ -554,7 +628,7 @@ export class CapturePlanner {
             for (let s = this.seen.length - 1; s >= 0 && !gap; s--) {
               if (
                 s !== latest &&
-                this.seen[s].pixelWorld <= maxPixel &&
+                seenPixelWorld(this.seen[s], hx, hy, hz) <= maxPixel &&
                 sawEmpty(this.seen[s], px, py, pz)
               ) {
                 gap = true;
@@ -711,9 +785,14 @@ export class CapturePlanner {
     const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
     const sphere = sphereOf(context.bounds);
 
-    const isSeen = (captureDir: Vec3, fovHeight: number): boolean =>
+    const isSeen = (
+      projection: CaptureProjection,
+      captureDir: Vec3,
+      fovHeight: number,
+    ): boolean =>
       this.tried.some(
         (t) =>
+          t.projection === projection &&
           v3.dot(t.dir, captureDir) > Math.cos(Math.PI / 180) &&
           Math.abs(Math.log(t.fovHeight / fovHeight)) < 0.2,
       );
@@ -732,10 +811,36 @@ export class CapturePlanner {
       if (pixels.length === 0) continue;
       pixels.sort((a, b) => a.depth - b.depth);
       const windowPixels = pixels;
+      const p10Depth = pixels[Math.floor((pixels.length - 1) * 0.1)].depth;
+      const p90Depth = pixels[Math.floor((pixels.length - 1) * 0.9)].depth;
+      const depthSpread = p90Depth / Math.max(p10Depth, 1e-6);
+      const usePerspective = shouldUsePerspectiveCapture(
+        eye,
+        context.bounds,
+        depthSpread,
+      );
+      const projection: CaptureProjection = usePerspective
+        ? 'perspective'
+        : 'orthographic';
+      const capFovY = Math.min(
+        120,
+        Math.max(
+          4,
+          (2 *
+            Math.atan(
+              (tanHalf * context.captureHeight) /
+                Math.max(context.viewHeight, 1),
+            ) *
+            180) /
+            Math.PI,
+        ),
+      );
+      // Perspective captures already match display pixel density across all
+      // depths in the window, so only one level is needed; orthographic
+      // captures refine nearer depth slices on retries.
+      const maxLevels = usePerspective ? 1 : 3;
 
-      // A capture matched to the median depth leaves nearer surfaces coarse.
-      // When that capture has been tried, aim one matched to the nearer half.
-      for (let level = 0; level < 3; level++) {
+      for (let level = 0; level < maxLevels; level++) {
         if (level > 0) {
           if (pixels.length < this.options.minNeedPixels) break;
           pixels = pixels.slice(0, Math.ceil(pixels.length / 2));
@@ -775,25 +880,35 @@ export class CapturePlanner {
         );
         const request: CaptureRequest = {
           kind: 'focus',
+          projection,
           dir: captureDir,
           up: orthogonalUp(captureDir, view.up),
           target,
           fovHeight,
+          ...(usePerspective ? { position: eye, fovY: capFovY } : {}),
           stride: 1,
         };
         if (level === 0) {
-          if (!tiltedOnly && !isSeen(captureDir, fovHeight)) return request;
+          if (!tiltedOnly && !isSeen(projection, captureDir, fovHeight))
+            return request;
           // Once the median straight capture has been tried, attempt tilt
           // recovery on grazing windows before spending more straight captures
           // (and before stallCaptures stops planning).
           const tilted = this.tilt(request, windowPixels, analysis);
-          if (tilted != null && !isSeen(tilted.dir, tilted.fovHeight)) {
+          if (
+            tilted != null &&
+            !isSeen(
+              tilted.projection ?? projection,
+              tilted.dir,
+              tilted.fovHeight,
+            )
+          ) {
             return tilted;
           }
           if (tiltedOnly) break;
           continue;
         }
-        if (isSeen(captureDir, fovHeight)) continue;
+        if (isSeen(projection, captureDir, fovHeight)) continue;
         return request;
       }
     }
@@ -832,14 +947,27 @@ export class CapturePlanner {
       v3.rotate(
         straight.dir,
         v3.normalize(axis),
-        Math.min(Math.acos(facing), maxTilt),
+        Math.min(
+          Math.acos(facing),
+          straight.projection === 'perspective'
+            ? Math.min(maxTilt, (25 * Math.PI) / 180)
+            : maxTilt,
+        ),
       ),
     );
+    const position =
+      straight.projection === 'perspective' && straight.position != null
+        ? v3.sub(
+            straight.target,
+            v3.scale(dir, v3.dist(straight.position, straight.target)),
+          )
+        : straight.position;
     return {
       ...straight,
       kind: 'tilted',
       dir,
       up: orthogonalUp(dir, straight.up),
+      ...(position != null ? { position } : {}),
     };
   }
 }

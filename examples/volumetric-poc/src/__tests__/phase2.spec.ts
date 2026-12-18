@@ -7,6 +7,11 @@ import {
   isStartupFrameReady,
   unprojectCapturePixel,
 } from '../captures';
+import {
+  analyse,
+  CapturePlanner,
+  shouldUsePerspectiveCapture,
+} from '../planner';
 
 function startupFrame(
   partialFrame: boolean,
@@ -175,6 +180,60 @@ describe('Phase 2 volumetric-poc fixes', () => {
           delete (globalThis as unknown as { window?: unknown }).window;
         }
       }
+    });
+  });
+
+  describe('planner perspective selection for interiors and deep frustums', () => {
+    const carBounds = {
+      min: { x: -2000, y: -1000, z: -200 },
+      max: { x: 2000, y: 1000, z: 1000 },
+    };
+
+    it('uses perspective when eye is inside or close to bounds, and orthographic from afar', () => {
+      // Interior cockpit camera
+      expect(
+        shouldUsePerspectiveCapture({ x: -325, y: 42, z: 951 }, carBounds),
+      ).toBe(true);
+      // Far exterior camera
+      expect(
+        shouldUsePerspectiveCapture({ x: 0, y: 0, z: 7000 }, carBounds),
+      ).toBe(false);
+      // Far exterior camera with deep frustum depth spread (> 2.2x)
+      expect(
+        shouldUsePerspectiveCapture({ x: 0, y: 0, z: 7000 }, carBounds, 3.0),
+      ).toBe(true);
+    });
+
+    it('emits perspective focus capture rooted at user eye when inside scene bounds', () => {
+      const planner = new CapturePlanner();
+      const w = 16;
+      const h = 16;
+      const data = new Float32Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        data[i * 4] = 1;
+        data[i * 4 + 1] = 3.0; // coarse
+        data[i * 4 + 2] = 600;
+        data[i * 4 + 3] = 0;
+      }
+      const analysis = analyse({ width: w, height: h, data }, 1.6);
+      const interiorView = {
+        position: { x: -325, y: 42, z: 951 },
+        lookAt: { x: 436, y: -150, z: 377 },
+        up: { x: 0, y: 0, z: 1 },
+        fovY: 45,
+      };
+      const req = planner.next({
+        view: interiorView,
+        aspect: 1,
+        viewHeight: 1000,
+        captureHeight: 1440,
+        bounds: carBounds,
+        analysis,
+      });
+      expect(req).toBeDefined();
+      expect(req?.projection).toBe('perspective');
+      expect(req?.position).toEqual(interiorView.position);
+      expect(req?.fovY).toBeGreaterThan(45);
     });
   });
 });
