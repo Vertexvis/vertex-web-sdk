@@ -479,6 +479,10 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   // surface (a groove, a wire) is kept for itself.
   var coarsen = 1;
   var anchor = p;
+  var blockOrigin = p;
+  var blockCenter = P;
+  var blockNormal = n;
+  var blockNormalOk = normalOk;
   if (cap.viewPixelAngle > 0.0) {
     let tol = 0.5 * pitch + 2.0 * depthQuantum();
     let own = dot(P - cap.origin, cap.dir);
@@ -486,12 +490,19 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       let o = vec2i(gid.xy) / s * s * stp;
       let e = (s - 1) * stp;
       let c = o + vec2i(s / 2 * stp);
-      let d00 = worldDepth(o);
-      let d10 = worldDepth(o + vec2i(e, 0));
-      let d01 = worldDepth(o + vec2i(0, e));
-      let d11 = worldDepth(o + vec2i(e, e));
+      let d00u = depthAt(o);
+      let d10u = depthAt(o + vec2i(e, 0));
+      let d01u = depthAt(o + vec2i(0, e));
+      let d11u = depthAt(o + vec2i(e, e));
       let dc = depthAt(c);
-      if (min(min(d00, d10), min(d01, d11)) < 0.0 || dc == NO_DEPTH) { continue; }
+      if (
+        d00u == NO_DEPTH || d10u == NO_DEPTH || d01u == NO_DEPTH ||
+        d11u == NO_DEPTH || dc == NO_DEPTH
+      ) { continue; }
+      let d00 = f32(d00u) / 65535.0 * cap.range;
+      let d10 = f32(d10u) / 65535.0 * cap.range;
+      let d01 = f32(d01u) / 65535.0 * cap.range;
+      let d11 = f32(d11u) / 65535.0 * cap.range;
       let slope = vec2f(d10 - d00 + d11 - d01, d01 - d00 + d11 - d10) / (2.0 * f32(e) * f);
       if (dot(slope, slope) > 10.0) { continue; }
       let tc = f32(s / 2 * stp) / f32(e);
@@ -502,6 +513,23 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       if (viewPixels(unproject(vec2u(c), dc), pitch) < f32(s)) { continue; }
       coarsen = s;
       anchor = c;
+      blockOrigin = o;
+      if (all(c == p)) {
+        let P00 = unproject(vec2u(o), d00u);
+        let P10 = unproject(vec2u(o + vec2i(e, 0)), d10u);
+        let P01 = unproject(vec2u(o + vec2i(0, e)), d01u);
+        let P11 = unproject(vec2u(o + vec2i(e, e)), d11u);
+        blockCenter = 0.25 * (P00 + P10 + P01 + P11);
+        let bx = (P10 - P00) + (P11 - P01);
+        let by = (P01 - P00) + (P11 - P10);
+        let bc = cross(bx, by);
+        if (dot(bc, bc) > 0.0) {
+          var bn = normalize(bc);
+          if (dot(bn, cap.dir) > 0.0) { bn = -bn; }
+          blockNormal = bn;
+          blockNormalOk = true;
+        }
+      }
     }
   }
   // Samples are pitch apart across the slope and pitch / facing along it.
@@ -588,19 +616,19 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   let toColour = vec2f(textureDimensions(colorTex)) / cap.imageSize;
   var colour = textureLoad(colorTex, vec2i(vec2f(colourAt) * toColour), 0).rgb;
   if (coarsen > 1 && all(anchor == p)) {
-    // A surfel standing in for a block takes the block's mean colour, as a
-    // capture at the view's own resolution would have.
-    let half = coarsen * stp / 2;
-    let tap = max(coarsen * stp / 4, 1);
+    // A surfel standing in for a block takes the block's mean colour, centred
+    // over the full [blockOrigin, blockOrigin + coarsen * stp) footprint.
+    let span = coarsen * stp;
+    let tap = max(span / 4, 1);
     var sum = vec3f(0.0);
     var count = 0.0;
-    for (var dy = -half; dy < half; dy += tap) {
-      for (var dx = -half; dx < half; dx += tap) {
-        let q = p + vec2i(dx, dy);
+    for (var dy = 0; dy < span; dy += tap) {
+      for (var dx = 0; dx < span; dx += tap) {
+        let q = blockOrigin + vec2i(dx, dy);
         if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
         let dq = depthAt(q);
         if (dq == NO_DEPTH) { continue; }
-        if (abs(dot(unproject(vec2u(q), dq) - P, n)) > planeTolerance(pitch * f32(coarsen))) { continue; }
+        if (abs(dot(unproject(vec2u(q), dq) - blockCenter, blockNormal)) > planeTolerance(pitch * f32(coarsen))) { continue; }
         sum += textureLoad(colorTex, vec2i(vec2f(q) * toColour), 0).rgb;
         count += 1.0;
       }
@@ -683,7 +711,57 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  if (facing < 0.15 || any(anchor != p)) { return; }
+  if (facing < 0.15) { return; }
+  var insertRadius = rNew;
+  var insertShape = shape;
+  var insertP = P;
+  var insertNEnc = nEnc;
+  var insertNormalOk = normalOk;
+  var insertConf = conf;
+  if (coarsen > 1) {
+    if (all(anchor == p)) {
+      insertP = blockCenter;
+      if (blockNormalOk) {
+        insertNEnc = encodeNormal(blockNormal);
+        insertNormalOk = true;
+        let nStored = decodeNormal(insertNEnc);
+        let bFacing = max(-dot(nStored, cap.dir), 0.0);
+        insertConf = select(1.0, 0.3, rim) * clamp(bFacing * 1.5, 0.2, 1.0);
+        let along = cap.dir - nStored * dot(cap.dir, nStored);
+        if (dot(along, along) > 1e-8) {
+          let basis = tangentBasis(nStored);
+          var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
+          if (angle < 0.0) { angle += PI; }
+          insertShape = encodeShape(angle, min(1.0 / max(bFacing, 0.15), select(MAX_STRETCH, 2.0, rim)));
+        }
+      }
+    } else {
+      // Non-anchor sample in a coarsened block: skip when the anchor will
+      // insert the block surfel, but allow unmatched samples to insert at
+      // single-sample radius when an existing surfel at the anchor will only
+      // confirm (preventing holes on fine islands and block seams).
+      var anchorConfirmed = false;
+      if (best == NONE) {
+        for (var dy = -1; dy <= 1 && !anchorConfirmed; dy++) {
+          for (var dx = -1; dx <= 1 && !anchorConfirmed; dx++) {
+            let q = anchor + vec2i(dx, dy);
+            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
+            let idx = textureLoad(indexTex, q, 0).r;
+            if (idx == 0u) { continue; }
+            let sa = idx - 1u;
+            let ma = atomicLoad(&mflags[sa]);
+            if ((ma & ALIVE) == 0u) { continue; }
+            let ra = unpack2x16float(rc[sa]).x;
+            if (!(rNew < 0.65 * ra) && !(rNew * stretchOf(shape) < 0.65 * ra * stretchOf(ma))) {
+              anchorConfirmed = true;
+            }
+          }
+        }
+      }
+      if (!anchorConfirmed) { return; }
+      insertRadius = 0.71 * pitch;
+    }
+  }
   let slot = allocate();
   if (slot == NONE) { return; }
   if (best != NONE) {
@@ -693,14 +771,14 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       atomicAdd(&ctrl.coveredMarked, 1u);
     }
   }
-  pos[slot] = encodePos(P, cap.box);
-  nrm[slot] = nEnc;
+  pos[slot] = encodePos(insertP, cap.box);
+  nrm[slot] = insertNEnc;
   col[slot] = pack4x8unorm(vec4f(colour, quality));
-  rc[slot] = pack2x16float(vec2f(rNew, conf));
+  rc[slot] = pack2x16float(vec2f(insertRadius, insertConf));
   atomicStore(
     &mflags[slot],
-    ALIVE | select(0u, NORMAL_OK, normalOk) | select(0u, COARSE, cap.coarse != 0u)
-      | shape | (cap.captureId & 0xFFFFu),
+    ALIVE | select(0u, NORMAL_OK, insertNormalOk) | select(0u, COARSE, cap.coarse != 0u)
+      | insertShape | (cap.captureId & 0xFFFFu),
   );
   atomicAdd(&ctrl.inserted, 1u);
 }

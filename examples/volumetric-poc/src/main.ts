@@ -361,7 +361,12 @@ async function planOnce(): Promise<void> {
     state.planner.retry(request);
     return;
   }
-  ingestCapture(result, camera);
+  const nowAfter = performance.now();
+  const liveCamera = state.controller.camera ?? view;
+  const fuseView = state.controller.moving(nowAfter)
+    ? (state.controller.predict(state.latencyEma, nowAfter) ?? liveCamera)
+    : liveCamera;
+  ingestCapture(result, fuseView);
 }
 
 function ingestCapture(capture: Capture, view: UserCamera): void {
