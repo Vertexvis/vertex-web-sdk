@@ -295,7 +295,7 @@ const fusionBindings = /* wgsl */ `
 @group(0) @binding(2) var<storage, read_write> nrm: array<u32>;
 @group(0) @binding(3) var<storage, read_write> col: array<u32>;
 @group(0) @binding(4) var<storage, read_write> rc: array<u32>;
-@group(0) @binding(5) var<storage, read_write> mflags: array<u32>;
+@group(0) @binding(5) var<storage, read_write> mflags: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> freeList: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ctrl: Ctrl;
 @group(0) @binding(8) var depthTex: texture_2d<u32>;
@@ -314,7 +314,7 @@ fn depthAt(p: vec2i) -> u32 {
 }
 
 fn kill(s: u32) {
-  mflags[s] = 0u;
+  atomicStore(&mflags[s], 0u);
   let k = atomicAdd(&ctrl.freeCount, 1u);
   if (k < ctrl.capacity) { freeList[k] = s; }
   atomicAdd(&ctrl.carved, 1u);
@@ -524,7 +524,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       let idx = textureLoad(indexTex, q, 0).r;
       if (idx == 0u) { continue; }
       let s = idx - 1u;
-      let m = mflags[s];
+      let m = atomicLoad(&mflags[s]);
       if ((m & ALIVE) == 0u) { continue; }
       // The sample belongs to a surfel when it lies inside the surfel's disc.
       let off = P - decodePos(pos[s], cap.box);
@@ -606,7 +606,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     * select(1.0, 0.8, any(colourAt != p));
 
   if (best != NONE) {
-    let m = mflags[best];
+    let m = atomicLoad(&mflags[best]);
     let old = unpack2x16float(rc[best]);
     // Finer by more than the planner's coarse threshold (1.6) must refine, or
     // a capture matched to the view would confirm surfels the planner wants
@@ -614,19 +614,32 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     let finer = rNew < 0.65 * old.x;
     let finerAlongSlope = rNew * stretchOf(shape) < 0.65 * old.x * stretchOf(m);
     if (!finer && !finerAlongSlope) {
-      // Same or coarser sample: the surfel is still there.
-      var flags = m & 0xFFFF0000u;
+      // Same or coarser sample: claim confirmation atomically via CAS so
+      // concurrent confirm and refine threads cannot race or drop COVERED.
+      let cid = cap.captureId & 0xFFFFu;
+      var cur = m;
+      var claimed = false;
+      loop {
+        if ((cur & ALIVE) == 0u || (cur & 0xFFFFu) == cid) { break; }
+        let next = (cur & 0xFFFF0000u) | cid;
+        let res = atomicCompareExchangeWeak(&mflags[best], cur, next);
+        if (res.exchanged) {
+          claimed = true;
+          break;
+        }
+        cur = res.old_value;
+      }
+      if (!claimed) { return; }
       if (normalOk) {
         // Average normals across views; a single view's estimate is noisy.
-        if ((m & NORMAL_OK) != 0u) {
+        if ((cur & NORMAL_OK) != 0u) {
           let w = 0.5 * conf / (old.y + 0.5 * conf);
           nrm[best] = encodeNormal(normalize(mix(decodeNormal(nrm[best]), n, w)));
         } else {
           nrm[best] = encodeNormal(n);
-          flags |= NORMAL_OK;
+          atomicOr(&mflags[best], NORMAL_OK);
         }
       }
-      mflags[best] = flags | (cap.captureId & 0xFFFFu);
       rc[best] = pack2x16float(vec2f(old.x, min(old.y + 0.5 * conf, 1.0)));
       if (rNew < 1.6 * old.x) {
         let had = unpack4x8unorm(col[best]);
@@ -647,15 +660,19 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   if (best != NONE) {
     // A finer sample: keep the coarse surfel as backing, drawn behind. Only
     // once the finer one exists, since eviction removes covered surfels first.
-    mflags[best] = mflags[best] | COVERED;
-    atomicAdd(&ctrl.coveredMarked, 1u);
+    if ((atomicOr(&mflags[best], COVERED) & COVERED) == 0u) {
+      atomicAdd(&ctrl.coveredMarked, 1u);
+    }
   }
   pos[slot] = encodePos(P, cap.box);
   nrm[slot] = encodeNormal(n);
   col[slot] = pack4x8unorm(vec4f(colour, quality));
   rc[slot] = pack2x16float(vec2f(rNew, conf));
-  mflags[slot] = ALIVE | select(0u, NORMAL_OK, normalOk) | select(0u, COARSE, cap.coarse != 0u)
-    | shape | (cap.captureId & 0xFFFFu);
+  atomicStore(
+    &mflags[slot],
+    ALIVE | select(0u, NORMAL_OK, normalOk) | select(0u, COARSE, cap.coarse != 0u)
+      | shape | (cap.captureId & 0xFFFFu),
+  );
   atomicAdd(&ctrl.inserted, 1u);
 }
 
@@ -680,7 +697,7 @@ fn settle() {
 fn carve(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
   if (s >= min(atomicLoad(&ctrl.highWater), ctrl.capacity)) { return; }
-  let m = mflags[s];
+  let m = atomicLoad(&mflags[s]);
   if ((m & ALIVE) == 0u) { return; }
   let w = decodePos(pos[s], cap.box);
   let f = toFrame(w);

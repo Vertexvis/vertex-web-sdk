@@ -577,7 +577,7 @@ export class SurfelCloud {
       capture.image.width,
       capture.image.height,
     );
-    this.captureId = (this.captureId + 1) & 0xffff;
+    this.captureId = (this.captureId % 0xffff) + 1;
 
     device.queue.writeTexture(
       { texture: targets.depth },
