@@ -843,7 +843,7 @@ fn evictRank(s: u32, m: u32) -> u32 {
   if (params.keepCoarse != 0u && (m & COARSE) != 0u) { return 0u; }
   if (params.protectView != 0u && visible[s] == params.visibleTag) {
     let dist = distance(params.eye, decodePos(pos[s], params.box));
-    return select(0u, 1u, unpack2x16float(rc[s]).x < 0.5 * 0.71 * params.pixelAngle * dist);
+    return select(0u, 1u, unpack2x16float(rc[s]).x * stretchOf(m) < 0.5 * 0.71 * params.pixelAngle * dist);
   }
   let age = (params.captureId - (m & 0xFFFFu)) & 0xFFFFu;
   if ((m & COVERED) != 0u) {
@@ -875,7 +875,7 @@ fn stats(@builtin(global_invocation_id) gid: vec3u) {
   } else if (params.protectView != 0u && onScreen(s, m)) {
     atomicAdd(&ctrl.inView, 1u);
     let dist = distance(params.eye, decodePos(pos[s], params.box));
-    if (unpack2x16float(rc[s]).x < 0.5 * 0.71 * params.pixelAngle * dist) {
+    if (unpack2x16float(rc[s]).x * stretchOf(m) < 0.5 * 0.71 * params.pixelAngle * dist) {
       atomicAdd(&ctrl.finerThanView, 1u);
     }
   }
@@ -1024,8 +1024,18 @@ fn vs(@builtin(vertex_index) vid: u32) -> Out {
   out.uv = corner;
   out.colour = unpack4x8unorm(col[s]);
   out.normal = select(v, n, normalOk);
-  out.deficit = rcv.x / (0.71 * view.targetPixelAngle * dist);
-  out.viewDepth = dot(w - view.eye, view.camDir);
+  let rel = w - view.eye;
+  let viewDepth = max(dot(rel, view.camDir), 1e-6);
+  let rx = dot(rel, view.camRight) / viewDepth;
+  let ry = dot(rel, view.camUp) / viewDepth;
+  let a1 = t1 * (rcv.x * stretchOf(m));
+  let a1z = dot(a1, view.camDir);
+  let p1 = vec2f(dot(a1, view.camRight) - a1z * rx, dot(a1, view.camUp) - a1z * ry);
+  let a2 = t2 * rcv.x;
+  let a2z = dot(a2, view.camDir);
+  let p2 = vec2f(dot(a2, view.camRight) - a2z * rx, dot(a2, view.camUp) - a2z * ry);
+  out.deficit = max(length(p1), length(p2)) / (0.71 * view.targetPixelAngle * viewDepth);
+  out.viewDepth = dot(rel, view.camDir);
   out.flags = m;
   return out;
 }
@@ -1216,7 +1226,8 @@ fn gather(@builtin(global_invocation_id) gid: vec3u) {
   if (!drawn(s, m, w)) { return; }
   let rcv = unpack2x16float(rc[s]);
   let dist = distance(lv.eye, w);
-  let size = rcv.x / (0.71 * lv.pixelAngle * dist);
+  let stretch = stretchOf(m);
+  let size = rcv.x * stretch / (0.71 * lv.pixelAngle * dist);
   if (size >= LOD_FINE) { return; }
   let q = project(w);
   let i = pixelIndex(q);
@@ -1226,8 +1237,8 @@ fn gather(@builtin(global_invocation_id) gid: vec3u) {
   // Only the surface nearest the eye in this pixel.
   let near = nearestDepth(i);
   if (q.z - near > surfaceTolerance(near, clamp(dot(n, v), 0.15, 1.0), rcv, m)) { return; }
-  // Weighted by area, as a box filter over the pixel.
-  let weight = u32(clamp(round(size * size * 1024.0), 1.0, 256.0));
+  // Weighted by ellipse area, as a box filter over the pixel.
+  let weight = u32(clamp(round(size * size / stretch * 1024.0), 1.0, 256.0));
   let c = vec3u(round(unpack4x8unorm(col[s]).rgb * 255.0)) * weight;
   let ni = vec3i(round(n * 127.0)) * i32(weight);
   let b = i * 8u;

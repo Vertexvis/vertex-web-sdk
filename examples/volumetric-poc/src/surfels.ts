@@ -252,6 +252,8 @@ export class SurfelCloud {
   private levelTargets?: ViewLevelTargets;
   /** The view level build drawn, 1 to 65535; 0 for none. */
   private levelBuild = 0;
+  /** Monotonic counter for absorbed tags so resetting levelBuild never collides. */
+  private nextLevelBuild = 0;
   private readonly indexBindGroupLayout: GPUBindGroupLayout;
   private indexBindGroup?: GPUBindGroup;
   private targets?: CaptureTargets;
@@ -553,8 +555,10 @@ export class SurfelCloud {
     this.box = box;
     this.captureId = 0;
     this.levelBuild = 0;
+    this.nextLevelBuild = 0;
     const encoder = this.device.createCommandEncoder();
     encoder.clearBuffer(this.flags);
+    encoder.clearBuffer(this.absorbed);
     encoder.clearBuffer(this.indirect);
     this.device.queue.submit([encoder.finish()]);
     const ctrl = new Uint32Array(CTRL_WORDS);
@@ -717,7 +721,8 @@ export class SurfelCloud {
       return;
     }
     const level = this.viewLevelTargets(width, height);
-    this.levelBuild = (this.levelBuild % 0xffff) + 1;
+    this.nextLevelBuild = (this.nextLevelBuild % 0xffff) + 1;
+    this.levelBuild = this.nextLevelBuild;
     this.writeLevelUniform(view, width, height);
 
     const encoder = this.device.createCommandEncoder();
@@ -767,6 +772,9 @@ export class SurfelCloud {
     if (old != null && old.width === width && old.height === height) {
       return old;
     }
+    // Reallocated targets start empty; clear levelBuild so cloud rendering
+    // does not skip previously absorbed surfels until the next build completes.
+    this.levelBuild = 0;
     if (old != null) {
       for (const b of [old.acc, old.pos, old.nrm, old.col, old.rc]) b.destroy();
       for (const b of [old.flags, old.none, old.indirect]) b.destroy();
