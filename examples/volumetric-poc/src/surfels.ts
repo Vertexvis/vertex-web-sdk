@@ -19,6 +19,43 @@ import {
 
 /** Bytes per surfel across the arrays below. */
 export const SURFEL_BYTES = 24;
+/** Bytes per slot across all capacity-scaled GPU storage buffers. */
+export const TOTAL_SLOT_BYTES = 40;
+
+export interface AdapterCapacityInfo {
+  software: boolean;
+  maxBufferSize: number;
+  maxStorageBufferBindingSize: number;
+}
+
+const SOFTWARE_AUTO_CAPACITY = 400_000;
+const BASELINE_AUTO_CAPACITY = 2_000_000;
+const HIGH_AUTO_CAPACITY = 4_000_000;
+/** Minimum adapter limits required to raise Auto capacity above 2M surfels. */
+const HIGH_CAPACITY_MIN_BUFFER_BYTES = 1024 * 1024 * 1024;
+const HIGH_CAPACITY_MIN_BINDING_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Picks the surfel cloud capacity from WebGPU adapter limits and any explicit
+ * override. Raises Auto capacity to 4M on capable non-software GPUs while
+ * preserving 2M on weaker adapters and 400k on software/fallback renderers.
+ */
+export function resolveAutoCapacity(
+  info: AdapterCapacityInfo,
+  requested?: number,
+): number {
+  if (requested != null && Number.isFinite(requested) && requested > 0) {
+    return Math.floor(requested);
+  }
+  if (info.software) return SOFTWARE_AUTO_CAPACITY;
+  if (
+    info.maxBufferSize >= HIGH_CAPACITY_MIN_BUFFER_BYTES &&
+    info.maxStorageBufferBindingSize >= HIGH_CAPACITY_MIN_BINDING_BYTES
+  ) {
+    return HIGH_AUTO_CAPACITY;
+  }
+  return BASELINE_AUTO_CAPACITY;
+}
 
 /** 21 bits per axis. */
 const QUANT_STEPS = 2097151;
@@ -638,7 +675,7 @@ export class SurfelCloud {
 
   public static async create(
     canvas: HTMLCanvasElement,
-    capacity: (software: boolean) => number,
+    capacity: (info: AdapterCapacityInfo) => number,
   ): Promise<{ cloud: SurfelCloud; software: boolean; adapter: string }> {
     if (navigator.gpu == null) {
       throw new Error('WebGPU is not available in this browser.');
@@ -655,7 +692,11 @@ export class SurfelCloud {
     const software =
       /swiftshader|llvmpipe|software/i.test(description) ||
       info?.isFallbackAdapter === true;
-    const wanted = capacity(software);
+    const wanted = capacity({
+      software,
+      maxBufferSize: adapter.limits.maxBufferSize,
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+    });
     const limit = Math.min(
       adapter.limits.maxStorageBufferBindingSize,
       adapter.limits.maxBufferSize,
@@ -689,6 +730,11 @@ export class SurfelCloud {
 
   public get memoryBytes(): number {
     return this.capacity * SURFEL_BYTES;
+  }
+
+  /** Total bytes across all capacity-scaled GPU storage buffers. */
+  public get totalStorageBytes(): number {
+    return this.capacity * TOTAL_SLOT_BYTES;
   }
 
   public reset(box?: QuantBox): void {

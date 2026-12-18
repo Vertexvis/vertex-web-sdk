@@ -327,6 +327,71 @@ interface Tried {
   fovHeight: number;
 }
 
+export interface CloudOccupancy {
+  alive: number;
+  inView: number;
+  /** Sub-pixel in-view surfels that are evictable (rank 1) and LOD-absorbed. */
+  finerThanView?: number;
+  capacity: number;
+}
+
+export interface CapturePressure {
+  stride: number;
+  effectiveViewHeight: number;
+  clampPerspectiveFov: boolean;
+}
+
+/**
+ * Throttles capture density when non-evictable in-view cloud occupancy is high
+ * so extreme close-ups do not churn millions of dropped surfels against the
+ * capacity ceiling, while leaving zoomed-out orbit views (whose inView count
+ * mostly holds evictable sub-pixel close-up surfels) at full sharpness.
+ */
+export function capturePressure(
+  occupancy: CloudOccupancy | undefined,
+  viewHeight: number,
+  captureHeight: number,
+): CapturePressure {
+  if (occupancy == null || occupancy.capacity <= 0) {
+    return {
+      stride: 1,
+      effectiveViewHeight: viewHeight,
+      clampPerspectiveFov: false,
+    };
+  }
+  const aliveRatio = occupancy.alive / occupancy.capacity;
+  const protectedInView = Math.max(
+    0,
+    occupancy.inView - (occupancy.finerThanView ?? 0),
+  );
+  const inViewRatio = protectedInView / occupancy.capacity;
+  if (inViewRatio >= 0.7 || (aliveRatio >= 0.9 && inViewRatio >= 0.6)) {
+    return {
+      stride: 2,
+      effectiveViewHeight: Math.min(
+        viewHeight,
+        Math.round(captureHeight * 1.25),
+      ),
+      clampPerspectiveFov: true,
+    };
+  }
+  if (inViewRatio >= 0.55 || (aliveRatio >= 0.85 && inViewRatio >= 0.5)) {
+    return {
+      stride: 1,
+      effectiveViewHeight: Math.min(
+        viewHeight,
+        Math.max(captureHeight, Math.round(viewHeight / 1.3)),
+      ),
+      clampPerspectiveFov: true,
+    };
+  }
+  return {
+    stride: 1,
+    effectiveViewHeight: viewHeight,
+    clampPerspectiveFov: false,
+  };
+}
+
 export interface PlanContext {
   view: UserCamera;
   aspect: number;
@@ -336,6 +401,8 @@ export interface PlanContext {
   captureHeight: number;
   bounds: Box3;
   analysis: Analysis;
+  /** Current cloud occupancy, used for high-pressure capture throttling. */
+  occupancy?: CloudOccupancy;
 }
 
 /**
@@ -730,9 +797,18 @@ export class CapturePlanner {
   ): CaptureRequest | undefined {
     const { analysis, view, aspect } = context;
     const { width: w, height: h } = analysis;
+    const { stride, effectiveViewHeight, clampPerspectiveFov } =
+      capturePressure(
+        context.occupancy,
+        context.viewHeight,
+        context.captureHeight,
+      );
 
     // A capture at matched detail spans this share of the view's height.
-    const span = Math.min(1, context.captureHeight / context.viewHeight);
+    const span = Math.min(
+      1,
+      context.captureHeight / Math.max(effectiveViewHeight, 1),
+    );
     const winH = Math.max(4, Math.round(h * span));
     const winW = Math.max(
       4,
@@ -848,19 +924,22 @@ export class CapturePlanner {
       const projection: CaptureProjection = usePerspective
         ? 'perspective'
         : 'orthographic';
-      const capFovY = Math.min(
+      const rawCapFovY = Math.min(
         120,
         Math.max(
           4,
           (2 *
             Math.atan(
               (tanHalf * context.captureHeight) /
-                Math.max(context.viewHeight, 1),
+                Math.max(effectiveViewHeight, 1),
             ) *
             180) /
             Math.PI,
         ),
       );
+      const capFovY = clampPerspectiveFov
+        ? Math.min(rawCapFovY, view.fovY * 1.05)
+        : rawCapFovY;
       // Perspective captures already match display pixel density across all
       // depths in the window, so only one level is needed; orthographic
       // captures refine nearer depth slices on retries.
@@ -902,7 +981,8 @@ export class CapturePlanner {
         const captureDir = v3.normalize(v3.sub(target, eye));
         const fovHeight = Math.min(
           2 * sphere.radius,
-          (2 * tanHalf * depth * context.captureHeight) / context.viewHeight,
+          (2 * tanHalf * depth * context.captureHeight) /
+            Math.max(effectiveViewHeight, 1),
         );
         const request: CaptureRequest = {
           kind: 'focus',
@@ -912,7 +992,7 @@ export class CapturePlanner {
           target,
           fovHeight,
           ...(usePerspective ? { position: eye, fovY: capFovY } : {}),
-          stride: 1,
+          stride,
         };
         if (level === 0) {
           if (!tiltedOnly && !isSeen(projection, captureDir, fovHeight))

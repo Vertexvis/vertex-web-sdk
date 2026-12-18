@@ -21,9 +21,11 @@ import {
   defaultPlannerOptions,
 } from './planner';
 import {
+  type AdapterCapacityInfo,
   boxContains,
   type CloudStats,
   quantBoxFor,
+  resolveAutoCapacity,
   SURFEL_BYTES,
   SurfelCloud,
   type View,
@@ -149,10 +151,12 @@ function showMessage(text: string | undefined): void {
   message.textContent = text ?? '';
 }
 
-function capacityFor(software: boolean): number {
+function capacityFor(info: AdapterCapacityInfo): number {
   const requested = Number(params.get('capacity'));
-  if (Number.isFinite(requested) && requested > 0) return requested;
-  return software ? 400_000 : 2_000_000;
+  return resolveAutoCapacity(
+    info,
+    Number.isFinite(requested) && requested > 0 ? requested : undefined,
+  );
 }
 
 function captureSizeFor(software: boolean): number {
@@ -328,6 +332,15 @@ async function planOnce(): Promise<void> {
           captureHeight: state.captureSize,
           bounds,
           analysis,
+          occupancy:
+            state.stats != null
+              ? {
+                  alive: state.stats.alive,
+                  inView: state.stats.inView,
+                  finerThanView: state.stats.finerThanView,
+                  capacity: cloud.capacity,
+                }
+              : undefined,
         }
       : undefined,
   );

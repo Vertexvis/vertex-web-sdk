@@ -1580,6 +1580,14 @@ fn surfaceTolerance(near: f32, facing: f32, rcv: vec2f, m: u32) -> f32 {
   return px * (1.0 + sqrt(1.0 - facing * facing) / facing) + 2.0 * rcv.x * stretchOf(m);
 }
 
+// Tighter depth slab for eviction visibility protection so overlapping layers
+// behind grazing surfaces are not double-protected as visible.
+fn visibilityTolerance(near: f32, facing: f32, rcv: vec2f, m: u32) -> f32 {
+  let px = lv.pixelAngle * near;
+  let f = clamp(facing, 0.3, 1.0);
+  return px * (1.0 + 0.75 * sqrt(1.0 - f * f) / f) + rcv.x * min(stretchOf(m), 2.5);
+}
+
 @compute @workgroup_size(256)
 fn visibility(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
@@ -1594,7 +1602,7 @@ fn visibility(@builtin(global_invocation_id) gid: vec3u) {
   let v = normalize(lv.eye - w);
   let n = select(v, decodeNormal(nrm[s]), (m & NORMAL_OK) != 0u);
   let near = nearestDepth(i);
-  if (q.z - near <= surfaceTolerance(near, clamp(dot(n, v), 0.15, 1.0), unpack2x16float(rc[s]), m)) {
+  if (q.z - near <= visibilityTolerance(near, dot(n, v), unpack2x16float(rc[s]), m)) {
     visible[s] = lv.visibleTag;
   }
 }

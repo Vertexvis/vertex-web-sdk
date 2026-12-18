@@ -11,9 +11,11 @@ import { computeReferenceMetrics } from '../metrics';
 import {
   analyse,
   CapturePlanner,
+  capturePressure,
   rayBoxInterval,
   shouldUsePerspectiveCapture,
 } from '../planner';
+import { resolveAutoCapacity } from '../surfels';
 
 function startupFrame(
   partialFrame: boolean,
@@ -301,6 +303,189 @@ describe('Phase 2 volumetric-poc fixes', () => {
       expect(exact.psnr).toBe(Infinity);
       expect(exact.mae).toBe(0);
       expect(exact.pinholePct).toBe(0);
+    });
+  });
+
+  describe('adapter-limit auto capacity gating and high-occupancy pressure relief', () => {
+    const GiB = 1024 * 1024 * 1024;
+    const MiB = 1024 * 1024;
+
+    it('gates 4M Auto capacity on non-software adapters with >=1 GiB buffer and >=256 MiB storage binding', () => {
+      // Software / fallback renderer stays at 400k regardless of reported limits
+      expect(
+        resolveAutoCapacity({
+          software: true,
+          maxBufferSize: 4 * GiB,
+          maxStorageBufferBindingSize: 4 * GiB,
+        }),
+      ).toBe(400_000);
+
+      // Baseline / weaker WebGPU adapters stay at 2M
+      expect(
+        resolveAutoCapacity({
+          software: false,
+          maxBufferSize: 256 * MiB,
+          maxStorageBufferBindingSize: 128 * MiB,
+        }),
+      ).toBe(2_000_000);
+      expect(
+        resolveAutoCapacity({
+          software: false,
+          maxBufferSize: GiB,
+          maxStorageBufferBindingSize: 128 * MiB,
+        }),
+      ).toBe(2_000_000);
+      expect(
+        resolveAutoCapacity({
+          software: false,
+          maxBufferSize: 512 * MiB,
+          maxStorageBufferBindingSize: 512 * MiB,
+        }),
+      ).toBe(2_000_000);
+
+      // Capable discrete / Apple Silicon adapters raise Auto capacity to 4M
+      expect(
+        resolveAutoCapacity({
+          software: false,
+          maxBufferSize: GiB,
+          maxStorageBufferBindingSize: 256 * MiB,
+        }),
+      ).toBe(4_000_000);
+
+      // Explicit ?capacity override still wins
+      expect(
+        resolveAutoCapacity(
+          {
+            software: false,
+            maxBufferSize: 4 * GiB,
+            maxStorageBufferBindingSize: 4 * GiB,
+          },
+          3_000_000,
+        ),
+      ).toBe(3_000_000);
+    });
+
+    it('adapts stride and caps effectiveViewHeight under high cloud occupancy', () => {
+      const low = capturePressure(
+        { alive: 1_500_000, inView: 700_000, capacity: 4_000_000 },
+        2136,
+        1440,
+      );
+      expect(low).toEqual({
+        stride: 1,
+        effectiveViewHeight: 2136,
+        clampPerspectiveFov: false,
+      });
+
+      // Zoomed-out orbit view whose inView is inflated by evictable finerThanView surfels stays at full detail
+      const zoomedOutWithFine = capturePressure(
+        {
+          alive: 3_700_000,
+          inView: 2_800_000,
+          finerThanView: 1_000_000,
+          capacity: 4_000_000,
+        },
+        2136,
+        1440,
+      );
+      expect(zoomedOutWithFine).toEqual({
+        stride: 1,
+        effectiveViewHeight: 2136,
+        clampPerspectiveFov: false,
+      });
+
+      // Moderate pressure (protected inView >= 55%): caps 2x DPR viewHeight while keeping stride 1
+      const moderate = capturePressure(
+        {
+          alive: 3_500_000,
+          inView: 2_300_000,
+          finerThanView: 0,
+          capacity: 4_000_000,
+        },
+        2136,
+        1440,
+      );
+      expect(moderate.stride).toBe(1);
+      expect(moderate.effectiveViewHeight).toBeLessThan(2136);
+      expect(moderate.effectiveViewHeight).toBeGreaterThanOrEqual(1440);
+      expect(moderate.clampPerspectiveFov).toBe(true);
+
+      // Moderate pressure leaves 1x DPR viewHeight (<= captureHeight) untouched
+      const moderate1x = capturePressure(
+        {
+          alive: 3_500_000,
+          inView: 2_300_000,
+          finerThanView: 0,
+          capacity: 4_000_000,
+        },
+        1068,
+        1440,
+      );
+      expect(moderate1x.stride).toBe(1);
+      expect(moderate1x.effectiveViewHeight).toBe(1068);
+
+      // Severe pressure (protected inView >= 70%): switches stride 1 -> 2 and caps viewHeight
+      const severe = capturePressure(
+        {
+          alive: 3_800_000,
+          inView: 2_900_000,
+          finerThanView: 0,
+          capacity: 4_000_000,
+        },
+        2136,
+        1440,
+      );
+      expect(severe.stride).toBe(2);
+      expect(severe.effectiveViewHeight).toBe(1800);
+      expect(severe.clampPerspectiveFov).toBe(true);
+    });
+
+    it('CapturePlanner emits stride=2 and wider fovHeight when occupancy hits severe pressure', () => {
+      const carBounds = {
+        min: { x: -2000, y: -1000, z: -200 },
+        max: { x: 2000, y: 1000, z: 1000 },
+      };
+      const w = 16;
+      const h = 16;
+      const data = new Float32Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        data[i * 4] = 1;
+        data[i * 4 + 1] = 3.0;
+        data[i * 4 + 2] = 2500;
+        data[i * 4 + 3] = 0;
+      }
+      const analysis = analyse({ width: w, height: h, data }, 1.6);
+      const view = {
+        position: { x: 0, y: -3500, z: -2000 },
+        lookAt: { x: 0, y: 0, z: 400 },
+        up: { x: 0, y: 0, z: 1 },
+        fovY: 45,
+      };
+
+      const plannerLow = new CapturePlanner();
+      const reqLow = plannerLow.next({
+        view,
+        aspect: 1,
+        viewHeight: 2136,
+        captureHeight: 1440,
+        bounds: carBounds,
+        analysis,
+        occupancy: { alive: 1_000_000, inView: 600_000, capacity: 4_000_000 },
+      });
+      expect(reqLow?.stride).toBe(1);
+
+      const plannerHigh = new CapturePlanner();
+      const reqHigh = plannerHigh.next({
+        view,
+        aspect: 1,
+        viewHeight: 2136,
+        captureHeight: 1440,
+        bounds: carBounds,
+        analysis,
+        occupancy: { alive: 3_700_000, inView: 2_900_000, capacity: 4_000_000 },
+      });
+      expect(reqHigh?.stride).toBe(2);
+      expect(reqHigh!.fovHeight).toBeGreaterThan(reqLow!.fovHeight);
     });
   });
 });
