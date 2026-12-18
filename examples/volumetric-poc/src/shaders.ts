@@ -425,6 +425,14 @@ fn tangent(a: Neighbour, b: Neighbour, P: vec3f, limit: f32, steep: f32) -> Tang
   return out;
 }
 
+// Widen normal finite differences when 16-bit depth quantisation steps become
+// large relative to the sample pitch, preventing staircase normal artefacts.
+fn normalKernelStep(pitch: f32) -> i32 {
+  let dq = depthQuantum();
+  if (pitch <= 0.0 || dq <= 0.15 * pitch) { return 1; }
+  return clamp(i32(ceil(dq / (0.15 * pitch))), 1, 6);
+}
+
 @compute @workgroup_size(1)
 fn prepare() {
   ctrl.freeAtStart = min(atomicLoad(&ctrl.freeCount), ctrl.capacity);
@@ -449,8 +457,19 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
   let r = neighbour(p + vec2i(stp, 0), P);
   let u = neighbour(p + vec2i(0, -stp), P);
   let b = neighbour(p + vec2i(0, stp), P);
-  let tx = tangent(l, r, P, limit, steep);
-  let ty = tangent(u, b, P, limit, steep);
+  var tx = tangent(l, r, P, limit, steep);
+  var ty = tangent(u, b, P, limit, steep);
+  let nMul = normalKernelStep(pitch);
+  if (nMul > 1) {
+    let nStp = stp * nMul;
+    let nPitch = f * f32(nStp);
+    let nLimit = 4.0 * nPitch + 3.0 * depthQuantum();
+    let nSteep = 12.0 * nPitch + 3.0 * depthQuantum();
+    let txW = tangent(neighbour(p + vec2i(-nStp, 0), P), neighbour(p + vec2i(nStp, 0), P), P, nLimit, nSteep);
+    let tyW = tangent(neighbour(p + vec2i(0, -nStp), P), neighbour(p + vec2i(0, nStp), P), P, nLimit, nSteep);
+    if (txW.ok) { tx = txW; }
+    if (tyW.ok) { ty = tyW; }
+  }
   var n = -cap.dir;
   var normalOk = false;
   if (tx.ok && ty.ok) {
@@ -533,7 +552,8 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   // Samples are pitch apart across the slope and pitch / facing along it.
-  // Rim samples stretch less so that their unreliable colour spreads less.
+  // Rim samples cap stretch at 5.0 (still below MAX_STRETCH = 7.2) so grazing
+  // rims close gaps while colour quality stays low (0.2) for replacement.
   let rNew = 0.71 * pitch * f32(coarsen);
   let nEnc = encodeNormal(n);
   var shape = 0u;
@@ -545,7 +565,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
       let basis = tangentBasis(nStored);
       var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
       if (angle < 0.0) { angle += PI; }
-      shape = encodeShape(angle, min(1.0 / max(facing, 0.15), select(MAX_STRETCH, 2.0, rim)));
+      shape = encodeShape(angle, min(1.0 / max(facing, 0.15), select(MAX_STRETCH, 5.0, rim)));
     }
   }
 
@@ -732,7 +752,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
           let basis = tangentBasis(nStored);
           var angle = atan2(dot(along, basis.t2), dot(along, basis.t1));
           if (angle < 0.0) { angle += PI; }
-          insertShape = encodeShape(angle, min(1.0 / max(bFacing, 0.15), select(MAX_STRETCH, 2.0, rim)));
+          insertShape = encodeShape(angle, min(1.0 / max(bFacing, 0.15), select(MAX_STRETCH, 5.0, rim)));
         }
       }
     } else {
@@ -812,8 +832,13 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
   if (f.x < 0.0 || f.y < 0.0 || f.x >= cap.frame.x || f.y >= cap.frame.y) { return; }
   let lo = cap.rectOrigin - 2.0;
   let hi = cap.rectOrigin + cap.rectSize + 2.0;
+  let v = unpack2x16float(rc[s]);
+  // A capture much coarser than a surfel can miss sub-pixel features at
+  // silhouettes and smooth over fine geometry normals; skip silhouette and
+  // normal-disagreement carving when capture pixel size > 2x surfel radius.
+  let coarseCapture = pixelWorld() > 2.0 * v.x;
   if (f.x < lo.x || f.y < lo.y || f.x > hi.x || f.y > hi.y) {
-    kill(s);
+    if (!coarseCapture) { kill(s); }
     return;
   }
   let base = vec2i(floor(frameToRaster(f.xy) - 0.5));
@@ -829,13 +854,12 @@ fn carve(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   if (valid == 0u) {
-    kill(s);
+    if (!coarseCapture) { kill(s); }
     return;
   }
   if (valid < 4u) { return; }
-  let v = unpack2x16float(rc[s]);
   let tol = max(2.0 * v.x * stretchOf(m), 3.0 * pixelWorld()) + 4.0 * depthQuantum();
-  if (f.z * cap.range < nearest - tol || crossesSurface(s, m, w, f, v.x)) {
+  if (f.z * cap.range < nearest - tol || (!coarseCapture && crossesSurface(s, m, w, f, v.x))) {
     let c = v.y - 0.4;
     if (c <= 0.0) {
       kill(s);
@@ -857,12 +881,14 @@ fn crossesSurface(s: u32, m: u32, w: vec3f, f: vec3f, radius: f32) -> bool {
   if (d == NO_DEPTH) { return false; }
   let P = unproject(vec2u(q), d);
   let pf = pixelWorld();
-  let limit = 4.0 * pf + 3.0 * depthQuantum();
-  let steep = 12.0 * pf + 3.0 * depthQuantum();
-  let l = neighbour(q + vec2i(-1, 0), P);
-  let r = neighbour(q + vec2i(1, 0), P);
-  let u = neighbour(q + vec2i(0, -1), P);
-  let b = neighbour(q + vec2i(0, 1), P);
+  let k = normalKernelStep(pf);
+  let npf = pf * f32(k);
+  let limit = 4.0 * npf + 3.0 * depthQuantum();
+  let steep = 12.0 * npf + 3.0 * depthQuantum();
+  let l = neighbour(q + vec2i(-k, 0), P);
+  let r = neighbour(q + vec2i(k, 0), P);
+  let u = neighbour(q + vec2i(0, -k), P);
+  let b = neighbour(q + vec2i(0, k), P);
   if (!smoothAxis(l, r, limit, steep) || !smoothAxis(u, b, limit, steep)) { return false; }
   let c = cross(tangent(l, r, P, limit, steep).t, tangent(u, b, P, limit, steep).t);
   if (dot(c, c) <= 0.0) { return false; }
