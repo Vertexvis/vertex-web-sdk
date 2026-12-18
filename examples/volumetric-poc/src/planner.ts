@@ -69,8 +69,38 @@ const HOLE_REACH = 6;
 const MAX_SEEN = 16;
 /** Retries of one view after eviction made room for dropped surfels. */
 const MAX_REFILLS = 3;
-/** Steps along a view ray through the scene's bounds when testing for a gap. */
-const GAP_STEPS = 384;
+/** Steps along a view ray through the scene's AABB when testing for a gap. */
+const GAP_STEPS = 192;
+
+/** Ray-AABB intersection interval `[tNear, tFar]` clamped to `t >= 0`, or `undefined` on miss. */
+export function rayBoxInterval(
+  origin: Vec3,
+  dir: Vec3,
+  box: Box3,
+): [number, number] | undefined {
+  let tMin = 0;
+  let tMax = Infinity;
+  const axes: ['x', 'y', 'z'] = ['x', 'y', 'z'];
+  for (const a of axes) {
+    const o = origin[a];
+    const d = dir[a];
+    if (Math.abs(d) < 1e-12) {
+      if (o < box.min[a] || o > box.max[a]) return undefined;
+    } else {
+      let t1 = (box.min[a] - o) / d;
+      let t2 = (box.max[a] - o) / d;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return undefined;
+    }
+  }
+  return tMax > 0 ? [tMin, tMax] : undefined;
+}
 
 /** The part of a capture that says where it saw empty space. */
 type Seen = Pick<
@@ -582,9 +612,6 @@ export class CapturePlanner {
     const up = v3.cross(right, dir);
     const tanHalf = Math.tan((view.fovY * Math.PI) / 360);
     const viewPixelAngle = (2 * tanHalf) / Math.max(context.viewHeight, 1);
-    const sphere = sphereOf(context.bounds);
-    const toEye = v3.sub(eye, sphere.center);
-    const c = v3.dot(toEye, toEye) - sphere.radius * sphere.radius;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const i = y * w + x;
@@ -612,12 +639,11 @@ export class CapturePlanner {
           }
         }
         if (latest < 0) continue;
-        const b = v3.dot(toEye, ray);
-        const disc = b * b - c;
+        const hit = rayBoxInterval(eye, ray, context.bounds);
         let gap = true;
-        if (disc > 0 && -b + Math.sqrt(disc) > 0) {
-          const t0 = Math.max(-b - Math.sqrt(disc), 0);
-          const step = (-b + Math.sqrt(disc) - t0) / GAP_STEPS;
+        if (hit != null) {
+          const [t0, t1] = hit;
+          const step = (t1 - t0) / GAP_STEPS;
           for (let k = 0; k <= GAP_STEPS && gap; k++) {
             const t = t0 + k * step;
             const px = eye.x + ray.x * t;

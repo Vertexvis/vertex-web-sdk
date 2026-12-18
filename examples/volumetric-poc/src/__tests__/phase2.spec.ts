@@ -10,6 +10,7 @@ import {
 import {
   analyse,
   CapturePlanner,
+  rayBoxInterval,
   shouldUsePerspectiveCapture,
 } from '../planner';
 
@@ -234,6 +235,30 @@ describe('Phase 2 volumetric-poc fixes', () => {
       expect(req?.projection).toBe('perspective');
       expect(req?.position).toEqual(interiorView.position);
       expect(req?.fovY).toBeGreaterThan(45);
+    });
+
+    it('rayBoxInterval clips rays tightly to the scene AABB', () => {
+      const box = {
+        min: { x: -1, y: -1, z: -1 },
+        max: { x: 1, y: 1, z: 1 },
+      };
+      const hit = rayBoxInterval(
+        { x: 0, y: 0, z: 5 },
+        { x: 0, y: 0, z: -1 },
+        box,
+      );
+      expect(hit).toEqual([4, 6]);
+      // Ray starting inside box starts at tNear = 0
+      const inside = rayBoxInterval(
+        { x: 0, y: 0, z: 0 },
+        { x: 1, y: 0, z: 0 },
+        box,
+      );
+      expect(inside).toEqual([0, 1]);
+      // Miss returns undefined
+      expect(
+        rayBoxInterval({ x: 5, y: 5, z: 5 }, { x: 0, y: 0, z: -1 }, box),
+      ).toBeUndefined();
     });
   });
 });

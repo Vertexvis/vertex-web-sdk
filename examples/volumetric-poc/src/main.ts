@@ -35,8 +35,13 @@ import {
 } from './userCamera';
 
 const params = new URLSearchParams(location.search);
-const SCORE_WIDTH = 128;
 let BACKGROUND: [number, number, number] = [1, 1, 1];
+
+function scoreWidthFor(software: boolean): number {
+  const requested = Number(params.get('score'));
+  if (Number.isFinite(requested) && requested >= 64) return requested;
+  return software ? 128 : 256;
+}
 
 const viewer = document.getElementById('viewer') as HTMLVertexViewerElement;
 const stage = document.getElementById('stage') as HTMLElement;
@@ -294,14 +299,15 @@ async function planOnce(): Promise<void> {
   const moving = controller.moving(now);
   const lead = moving ? state.latencyEma + 500 / state.rate : 0;
   const view = controller.predict(lead, now) ?? camera;
-  const scoreHeight = Math.max(16, Math.round(SCORE_WIDTH / aspect()));
+  const scoreWidth = scoreWidthFor(state.software);
+  const scoreHeight = Math.max(16, Math.round(scoreWidth / aspect()));
 
   let analysis: Analysis | undefined;
   if (!state.planner.bootstrapping) {
     const scoreStart = performance.now();
     const score = await cloud.score(
       viewFor(view, bounds),
-      SCORE_WIDTH,
+      scoreWidth,
       scoreHeight,
       canvas.height,
     );

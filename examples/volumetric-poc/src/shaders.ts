@@ -800,7 +800,7 @@ fn associate(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  if (facing < 0.15) { return; }
+  if (facing < 0.1) { return; }
   var insertRadius = rNew;
   var insertShape = shape;
   var insertP = P;
