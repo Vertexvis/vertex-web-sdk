@@ -238,6 +238,21 @@ describe('Phase 2 volumetric-poc fixes', () => {
       expect(req?.fovY).toBeGreaterThan(45);
     });
 
+    it('queueView keeps perspective capture fovY at least view.fovY on high-DPR viewports', () => {
+      const planner = new CapturePlanner();
+      const interiorView = {
+        position: { x: -100, y: 200, z: 700 },
+        lookAt: { x: 600, y: -150, z: 350 },
+        up: { x: 0, y: 0, z: 1 },
+        fovY: 50,
+      };
+      planner.queueView(interiorView, carBounds, 2136, 1440);
+      const req = planner.next();
+      expect(req).toBeDefined();
+      expect(req?.projection).toBe('perspective');
+      expect(req?.fovY).toBeGreaterThanOrEqual(50);
+    });
+
     it('rayBoxInterval clips rays tightly to the scene AABB', () => {
       const box = {
         min: { x: -1, y: -1, z: -1 },

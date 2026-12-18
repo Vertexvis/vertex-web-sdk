@@ -464,7 +464,7 @@ export class CapturePlanner {
     const capFovY = Math.min(
       120,
       Math.max(
-        4,
+        view.fovY,
         (2 *
           Math.atan((tanHalf * captureHeight) / Math.max(viewHeight, 1)) *
           180) /
