@@ -768,6 +768,12 @@ function bindToolbar(): void {
       ? defaultPlannerOptions.maxTiltDeg
       : 0;
   });
+  const smooth = document.getElementById('smooth') as HTMLInputElement | null;
+  if (smooth != null) {
+    smooth.addEventListener('change', () => {
+      if (state.cloud != null) state.cloud.smoothSplats = smooth.checked;
+    });
+  }
   const reference = document.getElementById('reference') as HTMLInputElement;
   reference.addEventListener('change', () => {
     state.reference = reference.checked;
@@ -809,6 +815,13 @@ async function start(): Promise<void> {
     state.cloud.levelOfDetail = params.get('lod') !== '0';
     state.software = created.software;
     state.adapter = created.adapter;
+    const ewaParam = params.get('ewa');
+    const useSmooth = ewaParam != null ? ewaParam !== '0' : !state.software;
+    state.cloud.smoothSplats = useSmooth;
+    const smoothEl = document.getElementById(
+      'smooth',
+    ) as HTMLInputElement | null;
+    if (smoothEl != null) smoothEl.checked = useSmooth;
   } catch (error) {
     state.rendererError = String((error as Error).message ?? error);
     showMessage(`This example needs WebGPU: ${state.rendererError}`);

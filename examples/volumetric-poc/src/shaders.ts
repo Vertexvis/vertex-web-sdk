@@ -1199,7 +1199,7 @@ struct Out {
   @location(5) @interpolate(flat) flags: u32,
 }
 
-fn buildVertex(s: u32, vi: u32) -> Out {
+fn buildVertex(s: u32, vi: u32, depthOffset: bool) -> Out {
   var out: Out;
   out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
   let m = mflags[s];
@@ -1237,8 +1237,11 @@ fn buildVertex(s: u32, vi: u32) -> Out {
   // angle lies in front of that surface by a fraction of the disc's length,
   // so it steps back in clip-space depth only (preserving screen-space size)
   // and clamps inside the WebGPU [0, 1) far plane.
-  if ((m & COVERED) != 0u && clip.w > 0.0 && clip.z < clip.w) {
-    let push = 2.0 * rcv.x * stretchOf(m);
+  var push = select(0.0, 2.0 * rcv.x * stretchOf(m), (m & COVERED) != 0u);
+  if (depthOffset) {
+    push += min(1.2 * rcv.x * view.tune.x, 0.004 * max(dist, 1e-3));
+  }
+  if (push > 0.0 && clip.w > 0.0 && clip.z < clip.w) {
     let clipBack = view.viewProj * vec4f(q - v * push, 1.0);
     let origZ = clip.z / clip.w;
     let backZ = select(0.99999, clipBack.z / clipBack.w, clipBack.w > 0.0);
@@ -1266,12 +1269,22 @@ fn buildVertex(s: u32, vi: u32) -> Out {
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> Out {
-  return buildVertex(vid / 6u, vid % 6u);
+  return buildVertex(vid / 6u, vid % 6u, false);
 }
 
 @vertex
 fn vsIndexed(@builtin(vertex_index) vid: u32) -> Out {
-  return buildVertex(drawList[vid / 6u], vid % 6u);
+  return buildVertex(drawList[vid / 6u], vid % 6u, false);
+}
+
+@vertex
+fn vsDepth(@builtin(vertex_index) vid: u32) -> Out {
+  return buildVertex(vid / 6u, vid % 6u, true);
+}
+
+@vertex
+fn vsDepthIndexed(@builtin(vertex_index) vid: u32) -> Out {
+  return buildVertex(drawList[vid / 6u], vid % 6u, true);
 }
 
 fn heat(t: f32) -> vec3f {
@@ -1311,6 +1324,89 @@ fn scoreNormal(n: vec3f, flags: u32) -> f32 {
 fn fsScore(in: Out) -> @location(0) vec4f {
   if (dot(in.uv, in.uv) > 1.0) { discard; }
   return vec4f(1.0, in.deficit, in.viewDepth, scoreNormal(normalize(in.normal), in.flags));
+}
+
+@fragment
+fn fsDepth(in: Out) {
+  if (dot(in.uv, in.uv) > 1.0) { discard; }
+}
+
+struct AccumOut {
+  @location(0) colour: vec4f,
+  @location(1) normal: vec4f,
+}
+
+@fragment
+fn fsAccum(in: Out) -> AccumOut {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 > 1.0) { discard; }
+  let w = exp(-3.0 * r2);
+  var out: AccumOut;
+  out.colour = vec4f(in.colour.rgb * w, w);
+  out.normal = vec4f(normalize(in.normal) * w, w);
+  return out;
+}
+`;
+
+/**
+ * Full-screen resolve pass for weighted surface splatting: normalizes blended
+ * colour and normal sums per pixel and applies studio hemisphere + key/fill
+ * client shading when server lighting is off.
+ */
+export const splatResolveShader = /* wgsl */ `
+${common}
+
+struct View {
+  viewProj: mat4x4f,
+  eye: vec3f,
+  pixelAngle: f32,
+  camRight: vec3f,
+  targetPixelAngle: f32,
+  camUp: vec3f,
+  mode: u32,
+  camDir: vec3f,
+  lit: u32,
+  box: Box,
+  tune: vec4f,
+  level: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> bg: vec4f;
+@group(0) @binding(2) var splatColor: texture_2d<f32>;
+@group(0) @binding(3) var splatNormal: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4f {
+  let x = f32((vid & 1u) << 2u) - 1.0;
+  let y = f32((vid & 2u) << 1u) - 1.0;
+  return vec4f(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let p = vec2i(pos.xy);
+  let cAcc = textureLoad(splatColor, p, 0);
+  if (cAcc.a < 1e-4) {
+    return vec4f(bg.rgb, 1.0);
+  }
+  let base = cAcc.rgb / cAcc.a;
+  let nAcc = textureLoad(splatNormal, p, 0).rgb;
+  let nLen = length(nAcc);
+  let n = select(-view.camDir, nAcc / nLen, nLen > 1e-5);
+  if (view.mode == 1u) {
+    return vec4f(n * 0.5 + 0.5, 1.0);
+  }
+  if (view.lit != 0u) {
+    return vec4f(base, 1.0);
+  }
+  let key = normalize(-view.camDir + view.camUp * 0.45 + view.camRight * 0.25);
+  let fill = normalize(-view.camDir - view.camRight * 0.5 - view.camUp * 0.2);
+  let ambient = mix(0.24, 0.36, 0.5 + 0.5 * dot(n, view.camUp));
+  let diffuse = ambient + 0.62 * max(dot(n, key), 0.0) + 0.16 * max(dot(n, fill), 0.0);
+  let halfVec = normalize(key - view.camDir);
+  let spec = pow(max(dot(n, halfVec), 0.0), 32.0) * 0.08;
+  return vec4f(base * diffuse + vec3f(spec), 1.0);
 }
 `;
 

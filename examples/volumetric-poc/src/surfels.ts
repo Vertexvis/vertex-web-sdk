@@ -13,6 +13,7 @@ import {
   fusionShader,
   indexMapShader,
   maintenanceShader,
+  splatResolveShader,
   viewLevelShader,
 } from './shaders';
 
@@ -194,6 +195,8 @@ export class SurfelCloud {
    * view, as a texture is drawn from the mip level that fits the screen.
    */
   public levelOfDetail = true;
+  /** Two-pass Gaussian weighted surface splatting (EWA-style blending) for Colour & Normals modes. */
+  public smoothSplats = true;
   public captureId = 0;
   public readonly capacity: number;
 
@@ -220,6 +223,7 @@ export class SurfelCloud {
   private readonly scoreUniform: GPUBuffer;
   private readonly maintUniform: GPUBuffer;
   private readonly levelUniform: GPUBuffer;
+  private readonly bgUniform: GPUBuffer;
   private readonly statsReadback: GPUBuffer;
   private statsBusy = false;
 
@@ -239,6 +243,12 @@ export class SurfelCloud {
   private readonly compactBindGroup: GPUBindGroup;
   private readonly cloudPipeline: GPURenderPipeline;
   private readonly cloudIndexedPipeline: GPURenderPipeline;
+  private readonly splatDepthPipeline: GPURenderPipeline;
+  private readonly splatDepthIndexedPipeline: GPURenderPipeline;
+  private readonly splatAccumPipeline: GPURenderPipeline;
+  private readonly splatAccumIndexedPipeline: GPURenderPipeline;
+  private readonly splatResolvePipeline: GPURenderPipeline;
+  private readonly splatResolveLayout: GPUBindGroupLayout;
   private readonly scorePipeline: GPURenderPipeline;
   private readonly cloudBindGroup: GPUBindGroup;
   private readonly scoreBindGroup: GPUBindGroup;
@@ -266,6 +276,13 @@ export class SurfelCloud {
   private targets?: CaptureTargets;
   private fusionBindGroup?: GPUBindGroup;
   private canvasDepth?: GPUTexture;
+  private splatTargets?: {
+    width: number;
+    height: number;
+    color: GPUTexture;
+    normal: GPUTexture;
+    resolveGroup: GPUBindGroup;
+  };
   private scoreTargets?: {
     width: number;
     height: number;
@@ -309,6 +326,7 @@ export class SurfelCloud {
     this.scoreUniform = uniform(192);
     this.maintUniform = uniform(144);
     this.levelUniform = uniform(112);
+    this.bgUniform = uniform(16);
     this.statsReadback = device.createBuffer({
       size: CTRL_WORDS * 4 + 8,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -490,6 +508,71 @@ export class SurfelCloud {
     this.cloudPipeline = cloudPipeline('vs', 'fs', format);
     this.cloudIndexedPipeline = cloudPipeline('vsIndexed', 'fs', format);
     this.scorePipeline = cloudPipeline('vs', 'fsScore', 'rgba32float');
+
+    const depthOnlyPipeline = (vertexEntry: string): GPURenderPipeline =>
+      device.createRenderPipeline({
+        layout: cloudPipelineLayout,
+        vertex: { module: cloudModule, entryPoint: vertexEntry },
+        fragment: { module: cloudModule, entryPoint: 'fsDepth', targets: [] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: true,
+          depthCompare: 'less',
+        },
+      });
+    this.splatDepthPipeline = depthOnlyPipeline('vsDepth');
+    this.splatDepthIndexedPipeline = depthOnlyPipeline('vsDepthIndexed');
+
+    const additiveBlend: GPUBlendState = {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+    };
+    const accumPipeline = (vertexEntry: string): GPURenderPipeline =>
+      device.createRenderPipeline({
+        layout: cloudPipelineLayout,
+        vertex: { module: cloudModule, entryPoint: vertexEntry },
+        fragment: {
+          module: cloudModule,
+          entryPoint: 'fsAccum',
+          targets: [
+            { format: 'rgba16float', blend: additiveBlend },
+            { format: 'rgba16float', blend: additiveBlend },
+          ],
+        },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: false,
+          depthCompare: 'less-equal',
+        },
+      });
+    this.splatAccumPipeline = accumPipeline('vs');
+    this.splatAccumIndexedPipeline = accumPipeline('vsIndexed');
+
+    this.splatResolveLayout = device.createBindGroupLayout({
+      entries: [
+        buf(0, F, 'uniform'),
+        buf(1, F, 'uniform'),
+        { binding: 2, visibility: F, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: F, texture: { sampleType: 'float' } },
+      ],
+    });
+    const resolveModule = device.createShaderModule({
+      code: splatResolveShader,
+    });
+    this.splatResolvePipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({
+        bindGroupLayouts: [this.splatResolveLayout],
+      }),
+      vertex: { module: resolveModule, entryPoint: 'vs' },
+      fragment: {
+        module: resolveModule,
+        entryPoint: 'fs',
+        targets: [{ format }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
     const cloudEntries = (uniformBuffer: GPUBuffer): GPUBindGroupEntry[] => [
       { binding: 0, resource: { buffer: uniformBuffer } },
       { binding: 1, resource: { buffer: this.pos } },
@@ -1068,6 +1151,92 @@ export class SurfelCloud {
     this.dispatchPerSlot(cull);
     cull.end();
 
+    const useSmooth =
+      this.smoothSplats &&
+      (mode === ViewMode.Colour || mode === ViewMode.Normals);
+
+    if (useSmooth) {
+      const splat = this.splatTargetsFor(
+        canvasTexture.width,
+        canvasTexture.height,
+      );
+      this.device.queue.writeBuffer(
+        this.bgUniform,
+        0,
+        new Float32Array([background[0], background[1], background[2], 1]),
+      );
+
+      // Pass 1: depth prepass with small surface depth offset so overlapping
+      // front-surface surfels pass the accumulation depth test together.
+      const depthPass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: this.canvasDepth.createView(),
+          depthClearValue: 1,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      depthPass.setPipeline(this.splatDepthIndexedPipeline);
+      depthPass.setBindGroup(0, this.cloudBindGroup);
+      depthPass.drawIndirect(this.compactIndirect, 0);
+      if (this.levelBuild !== 0 && this.levelTargets != null) {
+        depthPass.setPipeline(this.splatDepthPipeline);
+        depthPass.setBindGroup(0, this.levelTargets.display);
+        depthPass.drawIndirect(this.levelTargets.indirect, 0);
+      }
+      depthPass.end();
+
+      // Pass 2: Gaussian-weighted colour and normal accumulation.
+      const accumPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: splat.color.createView(),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+          {
+            view: splat.normal.createView(),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: this.canvasDepth.createView(),
+          depthLoadOp: 'load',
+          depthStoreOp: 'discard',
+        },
+      });
+      accumPass.setPipeline(this.splatAccumIndexedPipeline);
+      accumPass.setBindGroup(0, this.cloudBindGroup);
+      accumPass.drawIndirect(this.compactIndirect, 0);
+      if (this.levelBuild !== 0 && this.levelTargets != null) {
+        accumPass.setPipeline(this.splatAccumPipeline);
+        accumPass.setBindGroup(0, this.levelTargets.display);
+        accumPass.drawIndirect(this.levelTargets.indirect, 0);
+      }
+      accumPass.end();
+
+      // Pass 3: full-screen normalize and shade.
+      const resolvePass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: canvasTexture.createView(),
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      resolvePass.setPipeline(this.splatResolvePipeline);
+      resolvePass.setBindGroup(0, splat.resolveGroup);
+      resolvePass.draw(3);
+      resolvePass.end();
+      this.device.queue.submit([encoder.finish()]);
+      return;
+    }
+
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -1227,6 +1396,44 @@ export class SurfelCloud {
     // Scoring always reads the live cloud rather than the 0.5 s-lagged view level.
     u[44] = target === this.scoreUniform ? 0 : this.levelBuild;
     this.device.queue.writeBuffer(target, 0, data);
+  }
+
+  private splatTargetsFor(
+    width: number,
+    height: number,
+  ): NonNullable<SurfelCloud['splatTargets']> {
+    if (
+      this.splatTargets != null &&
+      this.splatTargets.width === width &&
+      this.splatTargets.height === height
+    ) {
+      return this.splatTargets;
+    }
+    this.splatTargets?.color.destroy();
+    this.splatTargets?.normal.destroy();
+    const color = this.device.createTexture({
+      size: [width, height],
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const normal = this.device.createTexture({
+      size: [width, height],
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const resolveGroup = this.device.createBindGroup({
+      layout: this.splatResolveLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.viewUniform } },
+        { binding: 1, resource: { buffer: this.bgUniform } },
+        { binding: 2, resource: color.createView() },
+        { binding: 3, resource: normal.createView() },
+      ],
+    });
+    this.splatTargets = { width, height, color, normal, resolveGroup };
+    return this.splatTargets;
   }
 
   private captureTargets(
