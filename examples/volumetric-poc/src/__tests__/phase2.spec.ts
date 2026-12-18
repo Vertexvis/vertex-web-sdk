@@ -7,6 +7,7 @@ import {
   isStartupFrameReady,
   unprojectCapturePixel,
 } from '../captures';
+import { v3, type Vec3 } from '../math';
 import { computeReferenceMetrics } from '../metrics';
 import {
   analyse,
@@ -486,6 +487,91 @@ describe('Phase 2 volumetric-poc fixes', () => {
       });
       expect(reqHigh?.stride).toBe(2);
       expect(reqHigh!.fovHeight).toBeGreaterThan(reqLow!.fovHeight);
+    });
+  });
+
+  describe('localized sub-window tilt() pixel floor on dispersed grazing holes', () => {
+    function encodeOctScoreNormal(n: Vec3): number {
+      const unit = v3.normalize(n);
+      const l1 = Math.abs(unit.x) + Math.abs(unit.y) + Math.abs(unit.z);
+      let px = unit.x / l1;
+      let py = unit.y / l1;
+      if (unit.z < 0) {
+        const ox = (1 - Math.abs(py)) * (px >= 0 ? 1 : -1);
+        const oy = (1 - Math.abs(px)) * (py >= 0 ? 1 : -1);
+        px = ox;
+        py = oy;
+      }
+      const qx = Math.round((px * 0.5 + 0.5) * 2047);
+      const qy = Math.round((py * 0.5 + 0.5) * 2047);
+      return 1 + qx * 2048 + qy;
+    }
+
+    it('triggers targeted tilted captures on dispersed 8-px grazing patches after a straight capture and respects stall cap', () => {
+      // 32x32 score grid with two separated 4x2 (8 px) opposing grazing patches:
+      // total need = 16 px (>= minNeedPixels 12, 1.56% > 1% needThreshold),
+      // while each localized sub-window contains only 8 px (< 12, >= 6).
+      const w = 32;
+      const h = 32;
+      const data = new Float32Array(w * h * 4);
+      const leftGrazing = encodeOctScoreNormal({ x: -0.92, y: 0, z: 0.39 });
+      const rightGrazing = encodeOctScoreNormal({ x: 0.92, y: 0, z: 0.39 });
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          data[i] = 1;
+          data[i + 2] = 10;
+          if (x >= 2 && x < 6 && y >= 14 && y < 16) {
+            data[i + 1] = 3.0;
+            data[i + 3] = leftGrazing;
+          } else if (x >= 26 && x < 30 && y >= 14 && y < 16) {
+            data[i + 1] = 3.0;
+            data[i + 3] = rightGrazing;
+          } else {
+            data[i + 1] = 0.5;
+          }
+        }
+      }
+      const analysis = analyse({ width: w, height: h, data }, 1.6);
+      expect(analysis.coarse).toBe(16);
+
+      const planner = new CapturePlanner();
+      planner.options.minNeedPixels = 12;
+      planner.options.stallCaptures = 3;
+      const view = {
+        position: { x: 0, y: 0, z: 10 },
+        lookAt: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        fovY: 45,
+      };
+      const bounds = {
+        min: { x: -1, y: -1, z: -1 },
+        max: { x: 1, y: 1, z: 1 },
+      };
+
+      const emitted: string[] = [];
+      for (let step = 0; step < 12; step++) {
+        const req = planner.next({
+          view,
+          aspect: 1,
+          viewHeight: 1000,
+          captureHeight: 1440,
+          bounds,
+          analysis,
+        });
+        if (req == null) break;
+        emitted.push(req.kind);
+      }
+
+      // First capture is the full-screen straight focus capture; after that,
+      // dispersed 8-px grazing sub-windows emit targeted tilted captures.
+      expect(emitted[0]).toBe('focus');
+      expect(emitted).toContain('tilted');
+      // Must stop within stallCaptures + 2 (plus initial bestNeed capture = 6 max) — no runaway retries.
+      expect(emitted.length).toBeLessThanOrEqual(
+        planner.options.stallCaptures + 3,
+      );
+      expect(planner.lastReason).toMatch(/^converged/);
     });
   });
 });

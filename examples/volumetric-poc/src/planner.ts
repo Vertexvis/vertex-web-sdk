@@ -841,16 +841,18 @@ export class CapturePlanner {
       w: number;
       h: number;
       need: number;
+      localized: boolean;
     }[] = [];
     const stepX = Math.max(1, Math.round(w / 16));
     const stepY = Math.max(1, Math.round(h / 16));
-    const addScale = (cw: number, ch: number): void => {
+    const addScale = (cw: number, ch: number, localized: boolean): void => {
       const scaleCandidates: {
         x: number;
         y: number;
         w: number;
         h: number;
         need: number;
+        localized: boolean;
       }[] = [];
       for (let y = 0; y + ch <= h; y += stepY) {
         for (let x = 0; x + cw <= w; x += stepX) {
@@ -860,13 +862,14 @@ export class CapturePlanner {
             w: cw,
             h: ch,
             need: boxSum(x, y, cw, ch),
+            localized,
           });
         }
       }
       scaleCandidates.sort((a, b) => b.need - a.need);
       candidates.push(...scaleCandidates);
     };
-    addScale(winW, winH);
+    addScale(winW, winH, false);
     // When captureHeight >= viewHeight the primary window covers the whole
     // viewport, so opposing surface normals cancel out and grazing tilt cannot
     // target localized unfilled patches. Follow up with localized sub-windows.
@@ -877,7 +880,7 @@ export class CapturePlanner {
         4,
         Math.min(w, Math.round(subH * (aspect >= 1 ? 1 : aspect))),
       );
-      if (subW < winW || subH < winH) addScale(subW, subH);
+      if (subW < winW || subH < winH) addScale(subW, subH, true);
     }
 
     const eye = view.position;
@@ -899,8 +902,20 @@ export class CapturePlanner {
           Math.abs(Math.log(t.fovHeight / fovHeight)) < 0.2,
       );
 
+    const hasTriedStraight = this.tried.length > 0;
+    const localizedTiltMin = Math.min(this.options.minNeedPixels, 6);
+
     for (const c of candidates) {
-      if (c.need < this.options.minNeedPixels) continue;
+      const allowLocalizedTilt = c.localized && hasTriedStraight;
+      const tiltMinPixels = allowLocalizedTilt
+        ? localizedTiltMin
+        : this.options.minNeedPixels;
+      if (
+        c.need <
+        (allowLocalizedTilt ? tiltMinPixels : this.options.minNeedPixels)
+      ) {
+        continue;
+      }
       let pixels: { x: number; y: number; depth: number; i: number }[] = [];
       for (let y = c.y; y < c.y + c.h; y++) {
         for (let x = c.x; x < c.x + c.w; x++) {
@@ -995,12 +1010,19 @@ export class CapturePlanner {
           stride,
         };
         if (level === 0) {
-          if (!tiltedOnly && !isSeen(projection, captureDir, fovHeight))
+          const straightAllowed =
+            !tiltedOnly && c.need >= this.options.minNeedPixels;
+          if (straightAllowed && !isSeen(projection, captureDir, fovHeight))
             return request;
           // Once the median straight capture has been tried, attempt tilt
           // recovery on grazing windows before spending more straight captures
           // (and before stallCaptures stops planning).
-          const tilted = this.tilt(request, windowPixels, analysis);
+          const tilted = this.tilt(
+            request,
+            windowPixels,
+            analysis,
+            tiltMinPixels,
+          );
           if (
             tilted != null &&
             !isSeen(
@@ -1011,7 +1033,7 @@ export class CapturePlanner {
           ) {
             return tilted;
           }
-          if (tiltedOnly) break;
+          if (!straightAllowed) break;
           continue;
         }
         if (isSeen(projection, captureDir, fovHeight)) continue;
@@ -1030,6 +1052,7 @@ export class CapturePlanner {
     straight: CaptureRequest,
     pixels: { i: number }[],
     analysis: Analysis,
+    minPixels = this.options.minNeedPixels,
   ): CaptureRequest | undefined {
     const maxTilt = (this.options.maxTiltDeg * Math.PI) / 180;
     if (maxTilt <= 0) return undefined;
@@ -1041,7 +1064,7 @@ export class CapturePlanner {
       sum = v3.add(sum, n);
       count++;
     }
-    if (count < this.options.minNeedPixels) return undefined;
+    if (count < minPixels) return undefined;
     const mean = v3.scale(sum, 1 / count);
     if (v3.len(mean) < MIN_NORMAL_AGREEMENT) return undefined;
     const towards = v3.scale(v3.normalize(mean), -1);
