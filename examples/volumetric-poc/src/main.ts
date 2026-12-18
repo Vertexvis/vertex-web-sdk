@@ -13,6 +13,7 @@ import {
 } from './captures';
 import { loadConfig } from './config';
 import { type Box3, sphereOf, v3, type Vec3 } from './math';
+import { computeReferenceMetrics, type ReferenceMetrics } from './metrics';
 import {
   type Analysis,
   analyse,
@@ -976,6 +977,65 @@ Object.assign(window, {
       }
       await cloud.finished();
       return (performance.now() - t0) / frames;
+    },
+    async compareReference(): Promise<ReferenceMetrics | string> {
+      const { cloud, client, bounds, controller } = state;
+      const camera = controller.camera;
+      if (cloud == null || client == null || bounds == null || camera == null) {
+        return 'not-ready';
+      }
+      const ref = await client.requestReference(camera);
+      if (typeof ref === 'string') return ref;
+      const size = Math.min(canvas.height, ref.frameHeight, 512);
+      const refCanvas = document.createElement('canvas');
+      refCanvas.width = size;
+      refCanvas.height = size;
+      const rctx = refCanvas.getContext('2d');
+      const cloudCanvas = document.createElement('canvas');
+      cloudCanvas.width = size;
+      cloudCanvas.height = size;
+      const cctx = cloudCanvas.getContext('2d');
+      if (rctx == null || cctx == null) return 'no-2d-context';
+
+      rctx.fillStyle = `rgb(${Math.round(BACKGROUND[0] * 255)}, ${Math.round(BACKGROUND[1] * 255)}, ${Math.round(BACKGROUND[2] * 255)})`;
+      rctx.fillRect(0, 0, size, size);
+      const sx = size / ref.frameWidth;
+      const sy = size / ref.frameHeight;
+      rctx.drawImage(
+        ref.image,
+        ref.rect.x * sx,
+        ref.rect.y * sy,
+        ref.rect.width * sx,
+        ref.rect.height * sy,
+      );
+
+      // Render synchronously before sampling the square vertical-FOV centre of the WebGPU canvas.
+      cloud.render(
+        viewFor(camera, bounds),
+        canvas.width,
+        canvas.height,
+        state.mode,
+        state.lit,
+        BACKGROUND,
+      );
+      await cloud.finished();
+      const srcSide = Math.min(canvas.width, canvas.height);
+      const srcX = (canvas.width - srcSide) / 2;
+      const srcY = (canvas.height - srcSide) / 2;
+      cctx.drawImage(canvas, srcX, srcY, srcSide, srcSide, 0, 0, size, size);
+
+      const bg: [number, number, number] = [
+        Math.round(BACKGROUND[0] * 255),
+        Math.round(BACKGROUND[1] * 255),
+        Math.round(BACKGROUND[2] * 255),
+      ];
+      return computeReferenceMetrics(
+        cctx.getImageData(0, 0, size, size).data,
+        rctx.getImageData(0, 0, size, size).data,
+        size,
+        size,
+        bg,
+      );
     },
   },
 });

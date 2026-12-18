@@ -7,6 +7,7 @@ import {
   isStartupFrameReady,
   unprojectCapturePixel,
 } from '../captures';
+import { computeReferenceMetrics } from '../metrics';
 import {
   analyse,
   CapturePlanner,
@@ -259,6 +260,32 @@ describe('Phase 2 volumetric-poc fixes', () => {
       expect(
         rayBoxInterval({ x: 5, y: 5, z: 5 }, { x: 0, y: 0, z: -1 }, box),
       ).toBeUndefined();
+    });
+  });
+
+  describe('computeReferenceMetrics', () => {
+    it('computes PSNR, MAE, and pinhole percentage over non-background reference pixels', () => {
+      // 2x2 image: 2 background pixels (255,255,255), 2 model pixels (100,100,100)
+      const ref = new Uint8ClampedArray([
+        255, 255, 255, 255, 255, 255, 255, 255, 100, 100, 100, 255, 100, 100,
+        100, 255,
+      ]);
+      // Cloud matches 1st model pixel exactly, has a white pinhole on 2nd model pixel
+      const cloud = new Uint8ClampedArray([
+        255, 255, 255, 255, 255, 255, 255, 255, 100, 100, 100, 255, 255, 255,
+        255, 255,
+      ]);
+      const m = computeReferenceMetrics(cloud, ref, 2, 2);
+      expect(m.modelPixels).toBe(2);
+      expect(m.pinholePct).toBeCloseTo(50, 4);
+      expect(m.mae).toBeCloseTo(155 / 2, 4);
+      expect(m.psnr).toBeGreaterThan(0);
+
+      // Identical buffers yield Infinity PSNR, 0 MAE, 0% pinholes
+      const exact = computeReferenceMetrics(ref, ref, 2, 2);
+      expect(exact.psnr).toBe(Infinity);
+      expect(exact.mae).toBe(0);
+      expect(exact.pinholePct).toBe(0);
     });
   });
 });
