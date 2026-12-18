@@ -986,30 +986,35 @@ Object.assign(window, {
       }
       const ref = await client.requestReference(camera);
       if (typeof ref === 'string') return ref;
-      const size = Math.min(canvas.height, ref.frameHeight, 512);
+      const refAspect = ref.frameWidth / Math.max(ref.frameHeight, 1);
+      const canvasAspect = canvas.width / Math.max(canvas.height, 1);
+      const sharedAspect = Math.min(refAspect, canvasAspect);
+      const h = Math.min(canvas.height, ref.frameHeight, 512);
+      const w = Math.max(1, Math.round(h * sharedAspect));
+
       const refCanvas = document.createElement('canvas');
-      refCanvas.width = size;
-      refCanvas.height = size;
+      refCanvas.width = w;
+      refCanvas.height = h;
       const rctx = refCanvas.getContext('2d');
       const cloudCanvas = document.createElement('canvas');
-      cloudCanvas.width = size;
-      cloudCanvas.height = size;
+      cloudCanvas.width = w;
+      cloudCanvas.height = h;
       const cctx = cloudCanvas.getContext('2d');
       if (rctx == null || cctx == null) return 'no-2d-context';
 
       rctx.fillStyle = `rgb(${Math.round(BACKGROUND[0] * 255)}, ${Math.round(BACKGROUND[1] * 255)}, ${Math.round(BACKGROUND[2] * 255)})`;
-      rctx.fillRect(0, 0, size, size);
-      const sx = size / ref.frameWidth;
-      const sy = size / ref.frameHeight;
+      rctx.fillRect(0, 0, w, h);
+      const s = h / ref.frameHeight;
+      const refCropX = (ref.frameWidth - ref.frameHeight * sharedAspect) / 2;
       rctx.drawImage(
         ref.image,
-        ref.rect.x * sx,
-        ref.rect.y * sy,
-        ref.rect.width * sx,
-        ref.rect.height * sy,
+        (ref.rect.x - refCropX) * s,
+        ref.rect.y * s,
+        ref.rect.width * s,
+        ref.rect.height * s,
       );
 
-      // Render synchronously before sampling the square vertical-FOV centre of the WebGPU canvas.
+      // Render and copy synchronously before the WebGPU swapchain presents/clears.
       cloud.render(
         viewFor(camera, bounds),
         canvas.width,
@@ -1018,11 +1023,19 @@ Object.assign(window, {
         state.lit,
         BACKGROUND,
       );
-      await cloud.finished();
-      const srcSide = Math.min(canvas.width, canvas.height);
-      const srcX = (canvas.width - srcSide) / 2;
-      const srcY = (canvas.height - srcSide) / 2;
-      cctx.drawImage(canvas, srcX, srcY, srcSide, srcSide, 0, 0, size, size);
+      const cloudCropW = canvas.height * sharedAspect;
+      const cloudCropX = (canvas.width - cloudCropW) / 2;
+      cctx.drawImage(
+        canvas,
+        cloudCropX,
+        0,
+        cloudCropW,
+        canvas.height,
+        0,
+        0,
+        w,
+        h,
+      );
 
       const bg: [number, number, number] = [
         Math.round(BACKGROUND[0] * 255),
@@ -1030,10 +1043,10 @@ Object.assign(window, {
         Math.round(BACKGROUND[2] * 255),
       ];
       return computeReferenceMetrics(
-        cctx.getImageData(0, 0, size, size).data,
-        rctx.getImageData(0, 0, size, size).data,
-        size,
-        size,
+        cctx.getImageData(0, 0, w, h).data,
+        rctx.getImageData(0, 0, w, h).data,
+        w,
+        h,
         bg,
       );
     },
