@@ -276,6 +276,110 @@ describe('volumetric-poc Phase 1 fixes', () => {
       });
       expect(nextReq).toBeDefined();
     });
+
+    it('detects wide unfilled holes via scaled holeReach', () => {
+      const w = 256;
+      const h = 64;
+      const data = new Float32Array(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const inHole = x >= 120 && x < 136 && y >= 24 && y < 40;
+          if (!inHole) {
+            const i = (y * w + x) * 4;
+            data[i] = 1;
+            data[i + 1] = 0.5;
+            data[i + 2] = 100;
+          }
+        }
+      }
+      const analysis = analyse({ width: w, height: h, data }, 1.6);
+      expect(analysis.holes).toBe(256);
+    });
+
+    it('emits localized tilted captures when captureHeight >= viewHeight and opposing grazing normals cancel globally', () => {
+      const w = 64;
+      const h = 64;
+      const data = new Float32Array(w * h * 4);
+      const leftGrazing = encodeOctScoreNormal({ x: -0.92, y: 0, z: 0.39 });
+      const rightGrazing = encodeOctScoreNormal({ x: 0.92, y: 0, z: 0.39 });
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          data[i] = 1;
+          data[i + 2] = 10;
+          if (x >= 4 && x < 16 && y >= 20 && y < 44) {
+            data[i + 1] = 3.0;
+            data[i + 3] = leftGrazing;
+          } else if (x >= 48 && x < 60 && y >= 20 && y < 44) {
+            data[i + 1] = 3.0;
+            data[i + 3] = rightGrazing;
+          } else {
+            data[i + 1] = 0.5;
+          }
+        }
+      }
+      const analysis = analyse({ width: w, height: h, data }, 1.6);
+      const planner = new CapturePlanner();
+      const view: UserCamera = {
+        position: { x: 0, y: 0, z: 10 },
+        lookAt: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        fovY: 45,
+      };
+      const kinds: string[] = [];
+      for (let step = 0; step < 6; step++) {
+        const req = planner.next({
+          view,
+          aspect: 1,
+          viewHeight: 1000,
+          captureHeight: 1440,
+          bounds: unitBounds,
+          analysis,
+        });
+        if (req == null) break;
+        kinds.push(req.kind);
+      }
+      expect(kinds).toContain('tilted');
+    });
+
+    it('resets tried/stalled state when viewHeight changes significantly (resize or DPR change)', () => {
+      const w = 16;
+      const h = 16;
+      const data = new Float32Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        data[i * 4] = 1;
+        data[i * 4 + 1] = 3.0;
+        data[i * 4 + 2] = 10;
+      }
+      const analysis = analyse({ width: w, height: h, data }, 1.6);
+      const planner = new CapturePlanner();
+      const view: UserCamera = {
+        position: { x: 0, y: 0, z: 10 },
+        lookAt: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        fovY: 45,
+      };
+      for (let i = 0; i < 6; i++) {
+        planner.next({
+          view,
+          aspect: 1,
+          viewHeight: 1000,
+          captureHeight: 1440,
+          bounds: unitBounds,
+          analysis,
+        });
+      }
+      expect(planner.lastReason).toMatch(/^converged/);
+      const afterResize = planner.next({
+        view,
+        aspect: 1,
+        viewHeight: 2000,
+        captureHeight: 1440,
+        bounds: unitBounds,
+        analysis,
+      });
+      expect(afterResize).toBeDefined();
+    });
   });
 
   describe('UserCameraController.predict() clamps', () => {

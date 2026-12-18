@@ -149,6 +149,7 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
     [1, -1],
     [-1, -1],
   ];
+  const holeReach = Math.max(HOLE_REACH, Math.round(w / 16));
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
@@ -167,7 +168,7 @@ export function analyse(score: Score, coarseDeficit: number): Analysis {
       let nearNormal = 0;
       for (let dIdx = 0; dIdx < dirs.length; dIdx++) {
         const [dx, dy] = dirs[dIdx];
-        for (let k = 1; k <= HOLE_REACH; k++) {
+        for (let k = 1; k <= holeReach; k++) {
           const xx = x + dx * k;
           const yy = y + dy * k;
           if (xx < 0 || yy < 0 || xx >= w || yy >= h) break;
@@ -281,6 +282,7 @@ export class CapturePlanner {
   private triedFor?: UserCamera;
   /** Near-surface depth (p10) when `triedFor` was recorded. */
   private triedNearDepth?: number;
+  private triedViewHeight?: number;
   private refills = 0;
   private lastEmptyRebootstrap = -Infinity;
 
@@ -294,6 +296,7 @@ export class CapturePlanner {
     this.tried = [];
     this.triedFor = undefined;
     this.triedNearDepth = undefined;
+    this.triedViewHeight = undefined;
     this.bestNeed = Infinity;
     this.stalled = 0;
     this.refills = 0;
@@ -439,7 +442,11 @@ export class CapturePlanner {
       this.lastReason = 'waiting for score';
       return undefined;
     }
-    this.forgetTriedIfViewChanged(context.view, context.analysis);
+    this.forgetTriedIfViewChanged(
+      context.view,
+      context.analysis,
+      context.viewHeight,
+    );
     this.dismissGaps(context);
 
     const { analysis } = context;
@@ -470,6 +477,10 @@ export class CapturePlanner {
       this.stalled = 0;
     }
     const stalled = this.stalled >= this.options.stallCaptures;
+    if (this.stalled >= this.options.stallCaptures + 2) {
+      this.lastReason = 'converged (captures stopped helping)';
+      return undefined;
+    }
     const request = this.focusRequest(context, stalled);
     if (request == null) {
       this.lastReason = stalled
@@ -573,7 +584,11 @@ export class CapturePlanner {
     return depths.length > 0 ? percentile(depths, 0.1) : undefined;
   }
 
-  private forgetTriedIfViewChanged(view: UserCamera, analysis: Analysis): void {
+  private forgetTriedIfViewChanged(
+    view: UserCamera,
+    analysis: Analysis,
+    viewHeight: number,
+  ): void {
     const last = this.triedFor;
     const p10 = this.nearSurfaceDepth(analysis);
     if (last != null) {
@@ -583,7 +598,13 @@ export class CapturePlanner {
       const dist1 = v3.dist(view.position, view.lookAt);
       const refDepth = Math.max(this.triedNearDepth ?? p10 ?? dist0, 1e-9);
       const moved = v3.dist(last.position, view.position) / refDepth;
+      const heightSame =
+        this.triedViewHeight == null ||
+        Math.abs(
+          Math.log(Math.max(viewHeight, 1) / Math.max(this.triedViewHeight, 1)),
+        ) < 0.15;
       if (
+        heightSame &&
         v3.dot(d0, d1) > Math.cos((2 * Math.PI) / 180) &&
         Math.abs(Math.log(dist1 / Math.max(dist0, 1e-9))) < 0.1 &&
         moved < 0.03
@@ -597,6 +618,7 @@ export class CapturePlanner {
     this.tried = [];
     this.triedFor = view;
     this.triedNearDepth = p10;
+    this.triedViewHeight = viewHeight;
     this.bestNeed = Infinity;
     this.stalled = 0;
     this.refills = 0;
@@ -626,9 +648,9 @@ export class CapturePlanner {
         sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
       }
     }
-    const boxSum = (x0: number, y0: number): number => {
-      const x1 = x0 + winW;
-      const y1 = y0 + winH;
+    const boxSum = (x0: number, y0: number, cw: number, ch: number): number => {
+      const x1 = x0 + cw;
+      const y1 = y0 + ch;
       return (
         sum[y1 * (w + 1) + x1] -
         sum[y0 * (w + 1) + x1] -
@@ -637,15 +659,50 @@ export class CapturePlanner {
       );
     };
 
-    const candidates: { x: number; y: number; need: number }[] = [];
+    const candidates: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      need: number;
+    }[] = [];
     const stepX = Math.max(1, Math.round(w / 16));
     const stepY = Math.max(1, Math.round(h / 16));
-    for (let y = 0; y + winH <= h; y += stepY) {
-      for (let x = 0; x + winW <= w; x += stepX) {
-        candidates.push({ x, y, need: boxSum(x, y) });
+    const addScale = (cw: number, ch: number): void => {
+      const scaleCandidates: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        need: number;
+      }[] = [];
+      for (let y = 0; y + ch <= h; y += stepY) {
+        for (let x = 0; x + cw <= w; x += stepX) {
+          scaleCandidates.push({
+            x,
+            y,
+            w: cw,
+            h: ch,
+            need: boxSum(x, y, cw, ch),
+          });
+        }
       }
+      scaleCandidates.sort((a, b) => b.need - a.need);
+      candidates.push(...scaleCandidates);
+    };
+    addScale(winW, winH);
+    // When captureHeight >= viewHeight the primary window covers the whole
+    // viewport, so opposing surface normals cancel out and grazing tilt cannot
+    // target localized unfilled patches. Follow up with localized sub-windows.
+    if (span > 0.55) {
+      const subSpan = Math.min(0.45, span * 0.5);
+      const subH = Math.max(4, Math.round(h * subSpan));
+      const subW = Math.max(
+        4,
+        Math.min(w, Math.round(subH * (aspect >= 1 ? 1 : aspect))),
+      );
+      if (subW < winW || subH < winH) addScale(subW, subH);
     }
-    candidates.sort((a, b) => b.need - a.need);
 
     const eye = view.position;
     const dir = v3.normalize(v3.sub(view.lookAt, view.position));
@@ -662,10 +719,10 @@ export class CapturePlanner {
       );
 
     for (const c of candidates) {
-      if (c.need < this.options.minNeedPixels) break;
+      if (c.need < this.options.minNeedPixels) continue;
       let pixels: { x: number; y: number; depth: number; i: number }[] = [];
-      for (let y = c.y; y < c.y + winH; y++) {
-        for (let x = c.x; x < c.x + winW; x++) {
+      for (let y = c.y; y < c.y + c.h; y++) {
+        for (let x = c.x; x < c.x + c.w; x++) {
           const i = y * w + x;
           if (analysis.need[i] === 0) continue;
           const d = analysis.depth[i];
@@ -693,9 +750,9 @@ export class CapturePlanner {
         const mx = sx / pixels.length + 0.5;
         const my = sy / pixels.length + 0.5;
         const cx =
-          level === 0 ? ((c.x + winW / 2) * 0.5 + mx * 0.5) / w : mx / w;
+          level === 0 ? ((c.x + c.w / 2) * 0.5 + mx * 0.5) / w : mx / w;
         const cy =
-          level === 0 ? ((c.y + winH / 2) * 0.5 + my * 0.5) / h : my / h;
+          level === 0 ? ((c.y + c.h / 2) * 0.5 + my * 0.5) / h : my / h;
         const ndcX = cx * 2 - 1;
         const ndcY = 1 - cy * 2;
         const ray = v3.normalize(
