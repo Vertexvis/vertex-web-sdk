@@ -396,6 +396,11 @@ export class StreamApi {
   /**
    * Sends a request to set or clear the model view of the frame.
    *
+   * The payload accepts an optional `annotationVisibility` that controls which
+   * PMI annotations are visible when the model view is set. When present, only
+   * the annotations in `visibleAnnotationIds` are shown, and an empty list
+   * hides every annotation. When omitted, every annotation is shown.
+   *
    * The payload accepts an optional `frameCorrelationId` that will be sent
    * back on the frame that is associated to this request. Use `onRequest` to
    * add a callback that'll be invoked when the server sends a request to draw

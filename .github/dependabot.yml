@@ -13,13 +13,13 @@ updates:
       - dependencies
       - javascript
     commit-message:
-      prefix: "chore(deps)"
-      prefix-development: "chore(deps-dev)"
+      prefix: 'chore(deps)'
+      prefix-development: 'chore(deps-dev)'
     groups:
       npm-security:
         applies-to: security-updates
         patterns:
-          - "*"
+          - '*'
       # Minor/patch bundled into one PR; majors match no group, so each opens its
       # own PR and can be reviewed (or ignored) independently.
       npm-minor-patch:
@@ -28,7 +28,7 @@ updates:
           - minor
           - patch
         patterns:
-          - "*"
+          - '*'
 
   - package-ecosystem: github-actions
     directory: /
@@ -39,13 +39,13 @@ updates:
       - dependencies
       - github_actions
     commit-message:
-      prefix: "chore(ci)"
+      prefix: 'chore(ci)'
     groups:
       actions-security:
         applies-to: security-updates
         patterns:
-          - "*"
+          - '*'
       actions-version:
         applies-to: version-updates
         patterns:
-          - "*"
+          - '*'

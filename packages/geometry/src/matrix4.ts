@@ -69,7 +69,7 @@ export function fromValues(
     m31, m32, m33, m34,
     m41, m42, m43, m44,
   ]
-}
+};
 
 /**
  * Creates a `Matrix4` from an object representation.
@@ -243,7 +243,7 @@ export function makeBasis(
     y.x, y.y, y.z, 0,
     z.x, z.y, z.z, 0,
     0, 0, 0, 1
-  ]
+  ];
 }
 
 /**
@@ -653,7 +653,7 @@ export function toObjectColumnMajor(m: Matrix4): Matrix4AsObject {
     m21: m[1], m22: m[5], m23: m[9], m24: m[13],
     m31: m[2], m32: m[6], m33: m[10], m34: m[14],
     m41: m[3], m42: m[7], m43: m[11], m44: m[15],
-  }
+  };
 }
 
 /**
@@ -667,7 +667,7 @@ export function toObjectRowMajor(m: Matrix4): Matrix4AsObject {
     m21: m[4], m22: m[5], m23: m[6], m24: m[7],
     m31: m[8], m32: m[9], m33: m[10], m34: m[11],
     m41: m[12], m42: m[13], m43: m[14], m44: m[15],
-  }
+  };
 }
 
 /**

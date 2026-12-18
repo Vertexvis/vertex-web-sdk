@@ -53,3 +53,15 @@ const mapItemModelView: M.Func<
 );
 
 export const mapItemModelViewOrThrow = M.ifInvalidThrow(mapItemModelView);
+
+const mapModelViewAnnotationVisibility: M.Func<
+  { visibleAnnotationIds: UUID.UUID[] },
+  vertexvis.protobuf.stream.IModelViewAnnotationVisibility
+> = M.defineMapper(
+  M.read(M.mapProp('visibleAnnotationIds', M.mapArray(toPbJsUuid2l))),
+  ([visibleAnnotationIds]) => ({ visibleAnnotationIds }),
+);
+
+export const mapModelViewAnnotationVisibilityOrThrow = M.ifInvalidThrow(
+  mapModelViewAnnotationVisibility,
+);
