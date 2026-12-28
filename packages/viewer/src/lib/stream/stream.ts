@@ -50,6 +50,7 @@ import { Resource, SuppliedIdQueryValue } from '../types/loadableResource';
 import {
   Connected,
   Connecting,
+  ConnectionFailed,
   Reconnecting,
   ViewerStreamState,
 } from './state';
@@ -299,26 +300,7 @@ export class ViewerStream extends StreamApi {
         cameraType,
       );
     } catch (e) {
-      if (e instanceof CustomError) {
-        this.updateState({
-          type: 'connection-failed',
-          message: `Cannot load scene. ${e.message}`,
-          error: e,
-        });
-      } else if (e instanceof StreamRequestError) {
-        this.updateState({
-          type: 'connection-failed',
-          message: `Cannot load scene. Stream request failed to start stream.`,
-          error: e,
-        });
-      } else {
-        this.updateState({
-          type: 'connection-failed',
-          message: `Cannot load scene for unknown reason. See console logs.`,
-          error: e,
-        });
-      }
-
+      this.updateState(toConnectionFailedState(e));
       throw e;
     }
   }
@@ -676,9 +658,21 @@ export class ViewerStream extends StreamApi {
     };
   }
 
-  private closeAndReconnect(state: Connected): Promise<void> {
+  private async closeAndReconnect(state: Connected): Promise<void> {
     state.connection.dispose();
-    return this.connectToExistingStream(state);
+
+    try {
+      await this.connectToExistingStream(state);
+    } catch (e) {
+      console.error('Failed to reconnect to stream', e);
+
+      // A disconnect or new load during the attempt has already replaced the
+      // reconnecting state, and must not be overwritten.
+      if (this.state.type === 'reconnecting') {
+        this.state.connection.dispose();
+        this.updateState(toConnectionFailedState(e));
+      }
+    }
   }
 
   private async waitForFrame(
@@ -768,6 +762,28 @@ const toPbStreamAttributesOrThrow = Mapper.ifInvalidThrow(toPbStreamAttributes);
 const toPbColorOrThrow = Mapper.ifInvalidThrow(toPbRGBi);
 const toPbCameraTypeOrThrow = Mapper.ifInvalidThrow(toPbCameraType);
 const toPbFloatValueOrThrow = Mapper.ifInvalidThrow(toPbFloatValue);
+
+function toConnectionFailedState(e: unknown): ConnectionFailed {
+  if (e instanceof CustomError) {
+    return {
+      type: 'connection-failed',
+      message: `Cannot load scene. ${e.message}`,
+      error: e,
+    };
+  } else if (e instanceof StreamRequestError) {
+    return {
+      type: 'connection-failed',
+      message: `Cannot load scene. Stream request failed to start stream.`,
+      error: e,
+    };
+  } else {
+    return {
+      type: 'connection-failed',
+      message: `Cannot load scene for unknown reason. See console logs.`,
+      error: e,
+    };
+  }
+}
 
 function getStreamSettings(config: Config): Settings {
   return {

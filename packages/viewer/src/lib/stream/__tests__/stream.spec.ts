@@ -330,6 +330,115 @@ describe(ViewerStream, () => {
       await expect(reconnected).resolves.toBeDefined();
     });
 
+    it('sets connection-failed state if reconnect request is rejected after disconnect', async () => {
+      const { stream, ws } = makeStream();
+
+      vi.spyOn(stream, 'startStream').mockResolvedValue(
+        Fixtures.Responses.startStream().response,
+      );
+      vi.spyOn(stream, 'syncTime').mockResolvedValue(
+        Fixtures.Responses.syncTime().response,
+      );
+      const reconnect = vi
+        .spyOn(stream, 'reconnect')
+        .mockRejectedValue(
+          new StreamRequestError('123', {}, 'Request failed', ''),
+        );
+
+      const connected = stream.stateChanged.onceWhen(
+        (s) => s.type === 'connected' && s.resource.resource.id === '123',
+      );
+      stream.load(urn123, clientId, deviceId, config);
+      await simulateFrame(ws);
+      await connected;
+
+      const closeWs = vi.spyOn(ws, 'close');
+      const failed = stream.stateChanged.onceWhen(
+        (s) => s.type === 'connection-failed',
+      );
+      ws.close();
+
+      await expect(failed).resolves.toMatchObject({
+        type: 'connection-failed',
+        message: 'Cannot load scene. Stream request failed to start stream.',
+        error: expect.any(StreamRequestError),
+      });
+      expect(stream.getState().type).toBe('connection-failed');
+      expect(Math.max(...closeWs.mock.invocationCallOrder)).toBeGreaterThan(
+        reconnect.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('sets connection-failed state if reconnect request is rejected after graceful reconnect', async () => {
+      const { stream, ws } = makeStream();
+
+      vi.spyOn(stream, 'startStream').mockResolvedValue(
+        Fixtures.Responses.startStream().response,
+      );
+      vi.spyOn(stream, 'syncTime').mockResolvedValue(
+        Fixtures.Responses.syncTime().response,
+      );
+      const reconnect = vi
+        .spyOn(stream, 'reconnect')
+        .mockRejectedValue(
+          new StreamRequestError('123', {}, 'Request failed', ''),
+        );
+
+      const connected = stream.stateChanged.onceWhen(
+        (s) => s.type === 'connected' && s.resource.resource.id === '123',
+      );
+      stream.load(urn123, clientId, deviceId, config);
+      await simulateFrame(ws);
+      await connected;
+
+      const closeWs = vi.spyOn(ws, 'close');
+      const failed = stream.stateChanged.onceWhen(
+        (s) => s.type === 'connection-failed',
+      );
+      ws.receiveMessage(encode(Fixtures.Requests.gracefulReconnect()));
+
+      await expect(failed).resolves.toMatchObject({
+        type: 'connection-failed',
+        message: 'Cannot load scene. Stream request failed to start stream.',
+        error: expect.any(StreamRequestError),
+      });
+      expect(stream.getState().type).toBe('connection-failed');
+      expect(Math.max(...closeWs.mock.invocationCallOrder)).toBeGreaterThan(
+        reconnect.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not replace a disconnect made while a reconnect request is pending', async () => {
+      const { stream, ws } = makeStream();
+
+      vi.spyOn(stream, 'startStream').mockResolvedValue(
+        Fixtures.Responses.startStream().response,
+      );
+      vi.spyOn(stream, 'syncTime').mockResolvedValue(
+        Fixtures.Responses.syncTime().response,
+      );
+      let rejectReconnect: (e: unknown) => void = () => undefined;
+      vi.spyOn(stream, 'reconnect').mockReturnValue(
+        new Promise((_, reject) => (rejectReconnect = reject)),
+      );
+
+      const connected = stream.stateChanged.onceWhen(
+        (s) => s.type === 'connected' && s.resource.resource.id === '123',
+      );
+      stream.load(urn123, clientId, deviceId, config);
+      await simulateFrame(ws);
+      await connected;
+
+      ws.receiveMessage(encode(Fixtures.Requests.gracefulReconnect()));
+      await vi.waitFor(() => expect(stream.reconnect).toHaveBeenCalled());
+
+      stream.disconnect();
+      rejectReconnect(new StreamRequestError('123', {}, 'Request failed', ''));
+      await Async.delay(1);
+
+      expect(stream.getState().type).toBe('disconnected');
+    });
+
     it('attempts reconnect after host goes offline', async () => {
       const { stream, ws } = makeStream();
 
