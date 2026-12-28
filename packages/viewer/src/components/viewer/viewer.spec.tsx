@@ -10,6 +10,11 @@ import { h } from '@stencil/core';
 import { render } from '@stencil/vitest';
 import { vertexvis } from '@vertexvis/frame-streaming-protos';
 import { Dimensions } from '@vertexvis/geometry';
+import {
+  encode,
+  Fixtures as StreamFixtures,
+  StreamRequestError,
+} from '@vertexvis/stream-api';
 import { Async, UUID } from '@vertexvis/utils';
 
 import { MultiPointerInteractionHandler } from '../../lib/interactions/multiPointerInteractionHandler';
@@ -445,6 +450,43 @@ describe('vertex-viewer', () => {
       retry.click();
 
       expect(reload).toHaveBeenCalled();
+    });
+
+    it('displays the load error with a retry button when a reconnect request is rejected', async () => {
+      const { stream, ws } = makeViewerStream();
+      const page = await renderSpecPage({
+        components: [Viewer],
+        template: () => <vertex-viewer clientId={clientId} stream={stream} />,
+      });
+      const viewer = page.root as HTMLVertexViewerElement;
+      const onConnectionChange = vi.fn();
+      viewer.addEventListener('connectionChange', onConnectionChange);
+
+      await loadViewerStreamKey(key1, { viewer, stream, ws }, { token });
+
+      vi.spyOn(stream, 'reconnect').mockRejectedValue(
+        new StreamRequestError('123', {}, 'Request failed', ''),
+      );
+      const failed = stream.stateChanged.onceWhen(
+        (s) => s.type === 'connection-failed',
+      );
+      ws.receiveMessage(encode(StreamFixtures.Requests.gracefulReconnect()));
+      await failed;
+      await page.waitForChanges();
+
+      const message =
+        'Cannot load scene. Stream request failed to start stream.';
+      expect(onConnectionChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          detail: { status: 'connection-failed', errorMessage: message },
+        }),
+      );
+      expect(viewer.shadowRoot?.querySelector('.error-message')).toEqualText(
+        message,
+      );
+      expect(
+        viewer.shadowRoot?.querySelector('button.button.button-secondary'),
+      ).not.toBeNull();
     });
 
     it('allows overriding the default retry button behavior', async () => {
